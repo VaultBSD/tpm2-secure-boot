@@ -1,0 +1,337 @@
+name: Semantic Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump override (default: auto from Conventional Commits)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  semantic-version:
+    name: Compute Semantic Version & Tag
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!contains(github.event.head_commit.message, '[skip ci]') &&
+       !contains(github.event.head_commit.message, '[skip release]') &&
+       github.actor != 'github-actions[bot]')
+    runs-on: ubuntu-24.04
+    outputs:
+      should_release: ${{ steps.calc.outputs.should_release }}
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculate next semantic version
+        id: calc
+        env:
+          BUMP_OVERRIDE: ${{ inputs.bump || 'auto' }}
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          def run(cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+
+          tags_raw = run(["git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname"])
+          tags = [t for t in tags_raw.splitlines() if t.strip()]
+          last_tag = tags[0] if tags else ""
+
+          if last_tag:
+              m = re.match(r"^v(\d+)\.(\d+)\.(\d+)$", last_tag)
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+              rev_range = f"{last_tag}..HEAD"
+          else:
+              major, minor, patch = 0, 0, 0
+              rev_range = "HEAD"
+
+          log_raw = run(["git", "log", rev_range, "--format=%H%x1f%s%x1f%b%x1e"])
+          entries = [e for e in log_raw.split("\x1e") if e.strip()]
+
+          bump = None  # "major", "minor", "patch"
+          breaking = []
+          features = []
+          fixes = []
+          others = []
+
+          cc_re = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<bang>!)?:\s*(?P<desc>.+)$")
+
+          for entry in entries:
+              parts = entry.strip("\n").split("\x1f")
+              if len(parts) < 2:
+                  continue
+              sha = parts[0][:7]
+              subj = parts[1].strip()
+              body = parts[2] if len(parts) > 2 else ""
+
+              if "[skip release]" in subj or "[skip ci]" in subj:
+                  continue
+
+              is_breaking = bool(re.search(r"^BREAKING[ -]CHANGE:", body, re.M))
+              m = cc_re.match(subj)
+              if m:
+                  ctype = m.group("type").lower()
+                  scope = m.group("scope")
+                  bang = m.group("bang") == "!"
+                  desc = m.group("desc")
+                  prefix = f"**{scope}:** " if scope else ""
+                  line = f"- {prefix}{desc} (`{sha}`)"
+                  if bang:
+                      is_breaking = True
+                  if is_breaking:
+                      bump = "major"
+                      breaking.append(line)
+                  elif ctype == "feat":
+                      if bump != "major":
+                          bump = "minor"
+                      features.append(line)
+                  elif ctype in ("fix", "perf", "refactor", "revert"):
+                      if bump not in ("major", "minor"):
+                          bump = "patch"
+                      fixes.append(line)
+                  else:
+                      others.append(f"- {subj} (`{sha}`)")
+              else:
+                  if is_breaking:
+                      bump = "major"
+                      breaking.append(f"- {subj} (`{sha}`)")
+                  else:
+                      others.append(f"- {subj} (`{sha}`)")
+
+          override = os.environ.get("BUMP_OVERRIDE", "auto")
+          if override in ("major", "minor", "patch"):
+              bump = override
+
+          if not bump:
+              print("No releasable conventional commits since", last_tag or "root")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write("should_release=false\n")
+              sys.exit(0)
+
+          if bump == "major":
+              major += 1
+              minor = 0
+              patch = 0
+          elif bump == "minor":
+              minor += 1
+              patch = 0
+          else:
+              patch += 1
+
+          version = f"{major}.{minor}.{patch}"
+          tag = f"v{version}"
+          print(f"Previous tag: {last_tag or '(none)'} -> Next tag: {tag} (bump={bump})")
+
+          notes = [f"## {tag}", ""]
+          if breaking:
+              notes.extend(["### Breaking Changes", *breaking, ""])
+          if features:
+              notes.extend(["### Features", *features, ""])
+          if fixes:
+              notes.extend(["### Fixes & Improvements", *fixes, ""])
+          if others:
+              notes.extend(["### Other Changes", *others, ""])
+
+          with open("RELEASE_NOTES.md", "w") as f:
+              f.write("\n".join(notes).rstrip() + "\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("should_release=true\n")
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+          PYEOF
+
+      - name: Create and push semantic tag
+        if: steps.calc.outputs.should_release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${{ steps.calc.outputs.tag }}" -m "Release ${{ steps.calc.outputs.tag }}"
+          git push origin "${{ steps.calc.outputs.tag }}"
+
+      - name: Upload release notes
+        if: steps.calc.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+          retention-days: 1
+
+  build-release-pkg:
+    name: Build FreeBSD ${{ matrix.freebsd_release }} Package (${{ needs.semantic-version.outputs.tag }})
+    needs: semantic-version
+    if: needs.semantic-version.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        freebsd_release: ["15.1"]
+    steps:
+      - name: Checkout tag ${{ needs.semantic-version.outputs.tag }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.semantic-version.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Prepare release distfile
+        run: |
+          mkdir -p .release-distfiles
+          TAG="${{ needs.semantic-version.outputs.tag }}"
+          VERSION="${{ needs.semantic-version.outputs.version }}"
+          DISTFILE=".release-distfiles/VaultBSD-tpm2-secure-boot-${TAG}_GH0.tar.gz"
+          if ! curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/${TAG}" -o "${DISTFILE}"; then
+            git archive --format=tar.gz \
+              --prefix="tpm2-secure-boot-${VERSION}/" \
+              -o "${DISTFILE}" "${TAG}"
+          fi
+          ls -lh "${DISTFILE}"
+
+      - name: Build port package on FreeBSD ${{ matrix.freebsd_release }} VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "${{ matrix.freebsd_release }}"
+          usesh: true
+          mem: 4096
+          cpu: 4
+          prepare: |
+            pkg install -y git python3
+            if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
+              rm -rf /usr/ports
+              git clone --depth=1 --filter=blob:none --sparse \
+                https://git.FreeBSD.org/ports.git /usr/ports
+              git -C /usr/ports sparse-checkout set --no-cone \
+                /Mk /Templates /Keywords /GIDs /UIDs
+            fi
+          run: |
+            set -eu
+            REPO_DIR=$(pwd)
+            VERSION="${{ needs.semantic-version.outputs.version }}"
+
+            rm -rf /usr/ports/security/tpm2-secure-boot
+            mkdir -p /usr/ports/security/tpm2-secure-boot /usr/ports/distfiles /usr/ports/packages
+            cp -R port/security/tpm2-secure-boot/* /usr/ports/security/tpm2-secure-boot/
+            cp .release-distfiles/*.tar.gz /usr/ports/distfiles/
+
+            cd /usr/ports/security/tpm2-secure-boot
+            sed -i "" "s/^DISTVERSION=.*/DISTVERSION=	${VERSION}/" Makefile
+            make makesum
+            make DEVELOPER=yes BATCH=yes clean stage check-plist stage-qa package
+
+            PKG_FILE=$(find /usr/ports/security/tpm2-secure-boot/work /usr/ports/packages -name "tpm2-secure-boot-*.pkg" 2>/dev/null | head -n 1)
+            test -n "$PKG_FILE" && test -f "$PKG_FILE"
+            mkdir -p "$REPO_DIR/release-artifacts"
+            cp "$PKG_FILE" "$REPO_DIR/release-artifacts/$(basename "$PKG_FILE")"
+            cp Makefile distinfo "$REPO_DIR/release-artifacts/"
+            ls -la "$REPO_DIR/release-artifacts/"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-pkg-${{ matrix.freebsd_release }}
+          path: release-artifacts/*
+          retention-days: 7
+
+  publish-release:
+    name: Update Port, Publish Signed Release & Trigger R2 Publisher (${{ needs.semantic-version.outputs.tag }})
+    needs: [semantic-version, build-release-pkg]
+    if: needs.semantic-version.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download release notes and artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dl
+
+      - name: Update port Makefile and distinfo on main
+        run: |
+          PKG_DIR=$(ls -d dl/release-pkg-* | head -n 1)
+          cp "${PKG_DIR}/Makefile" port/security/tpm2-secure-boot/Makefile
+          cp "${PKG_DIR}/distinfo" port/security/tpm2-secure-boot/distinfo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- port/security/tpm2-secure-boot; then
+            git add port/security/tpm2-secure-boot/Makefile port/security/tpm2-secure-boot/distinfo
+            git commit -m "chore(release): update port to ${{ needs.semantic-version.outputs.tag }} [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          fi
+
+      - name: Checksum, sign SHA256SUMS, and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ needs.semantic-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error::Missing RELEASE_SIGNING_KEY secret" >&2
+            exit 1
+          fi
+          mkdir -p release-upload
+          cp dl/release-pkg-*/*.pkg release-upload/
+
+          (
+            cd release-upload
+            LC_ALL=C sha256sum *.pkg > SHA256SUMS
+          )
+
+          key="$(mktemp)"
+          trap 'rm -f -- "$key"' EXIT
+          chmod 0600 "$key"
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" \
+            -in release-upload/SHA256SUMS \
+            -out release-upload/SHA256SUMS.sig
+
+          gh release create "${RELEASE_TAG}" \
+            release-upload/*.pkg \
+            release-upload/SHA256SUMS \
+            release-upload/SHA256SUMS.sig \
+            --title "${RELEASE_TAG}" \
+            --notes-file dl/release-notes/RELEASE_NOTES.md
+
+      - name: Trigger VaultBSD/ports-publisher
+        env:
+          GH_TOKEN: ${{ secrets.PUBLISHER_DISPATCH_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.semantic-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Missing PUBLISHER_DISPATCH_TOKEN secret" >&2
+            exit 1
+          fi
+          gh api repos/VaultBSD/ports-publisher/dispatches \
+            -f event_type=publish-package \
+            -f "client_payload[repo]=${REPO_SLUG}" \
+            -f "client_payload[tag]=${RELEASE_TAG}" \
+            -f 'client_payload[target]=releng-15.1'

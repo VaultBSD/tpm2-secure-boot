@@ -1,0 +1,6 @@
+Automatic unattended unlock of GELI-encrypted FreeBSD disks using a TPM 2.0
+security chip combined with UEFI Secure Boot (based on GKUT2, ported to
+FreeBSD 15.x).
+
+Installs the kernel and EFI loader patchset under DATADIR and the Secure Boot
+key/variable generation tool as tpm2-make-secure-vars.
