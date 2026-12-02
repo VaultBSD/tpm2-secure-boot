@@ -223,7 +223,7 @@ jobs:
               git clone --depth=1 --filter=blob:none --sparse \
                 https://git.FreeBSD.org/ports.git /usr/ports
               git -C /usr/ports sparse-checkout set --no-cone \
-                /Mk /Templates /Keywords /GIDs /UIDs
+                /Mk /Templates /Keywords /GIDs /UIDs /lang/python*
             fi
           run: |
             set -eu
@@ -235,6 +235,8 @@ jobs:
             cp -R port/security/tpm2-secure-boot/* /usr/ports/security/tpm2-secure-boot/
             cp .release-distfiles/*.tar.gz /usr/ports/distfiles/
 
+            PY_VER=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+            grep -q "DEFAULT_VERSIONS.*python=" /etc/make.conf 2>/dev/null || echo "DEFAULT_VERSIONS+= python=${PY_VER} python3=${PY_VER}" >> /etc/make.conf
             cd /usr/ports/security/tpm2-secure-boot
             sed -i "" "s/^DISTVERSION=.*/DISTVERSION=	${VERSION}/" Makefile
             make makesum
