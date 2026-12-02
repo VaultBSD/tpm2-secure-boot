@@ -3,7 +3,9 @@
   message: <<EOM
 tpm2-secure-boot installed:
   - GKUT2 kernel/loader patchset: %%DATADIR%%/patch
-  - Secure Boot variable tool:    %%PREFIX%%/bin/tpm2-make-secure-vars
+  - Provisioning CLI:             %%PREFIX%%/sbin/gkut2-setup
+  - FIDO2 provisioning helper:    %%PREFIX%%/sbin/gkut2-fido2-provision
+  - OVMF Secure Boot lab tool:    %%PREFIX%%/bin/tpm2-make-secure-vars
   - Documentation:                %%DOCSDIR%%
 
 To apply the patchset to /usr/src before building world/kernel:

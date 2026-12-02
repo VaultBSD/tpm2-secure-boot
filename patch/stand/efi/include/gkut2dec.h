@@ -13,6 +13,28 @@ EFI_STATUS Tpm2EncryptDecrypt(
     TPM2B_MAX_BUFFER      *OutData,
     TPM2B_IV              *OutIv);
 
+EFI_STATUS Tpm2EncryptDecryptEx(
+    TPMI_DH_OBJECT        KeyHandle,
+    TPMS_AUTH_COMMAND     *AuthSession,
+    TPMS_AUTH_COMMAND     *EncSession,
+    TPMI_YES_NO           Decrypt,
+    TPMI_ALG_SYM_MODE     Mode,
+    TPM2B_IV              *IvIn,
+    TPM2B_MAX_BUFFER      *InData,
+    TPM2B_MAX_BUFFER      *OutData,
+    TPM2B_IV              *OutIv,
+    const UINT8           *SessionKey,
+    UINTN                 SessionKeyLen,
+    const TPM2B_NAME      *KeyName,
+    const TPM2B_NONCE     *NonceTPMIn);
+
+EFI_STATUS Tpm2FlushContext(TPMI_DH_CONTEXT FlushHandle);
+
+EFI_STATUS Tpm2GetRandom(UINT16 BytesRequested, UINT8 *Buffer);
+
+EFI_STATUS Tpm2ReadPublicEccP256(TPM_HANDLE ObjectHandle,
+    UINT8 PubX[32], UINT8 PubY[32], int *IsEccP256);
+
 EFI_STATUS Tpm2ContextSave(TPMI_DH_CONTEXT SaveHandle, TPMS_CONTEXT *Context);
 
 EFI_STATUS Tpm2ContextLoad(UINT64 Sequence, TPMI_DH_CONTEXT SavedHandle, TPMI_RH_HIERARCHY Hierarchy,

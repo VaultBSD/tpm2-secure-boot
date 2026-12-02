@@ -19,6 +19,7 @@
 #include <sys/fcntl.h>
 #include <sys/uio.h>
 #include <sys/iov.h>
+#include <sys/libkern.h>
 #include <crypto/sha2/sha256.h>
 #include <sys/eventhandler.h>
 #include <sys/malloc.h>
@@ -91,8 +92,8 @@ static void wipe_geli_keys(void) {
 
 
 static void wipe_secrets(void) {
-    explicit_bzero(&g_nonce_buf[0], KENV_MVALLEN + 1);
-	explicit_bzero(&g_digest_buf[0], KENV_MVALLEN + 1);
+	explicit_bzero(&g_nonce_buf[0], sizeof(g_nonce_buf));
+	explicit_bzero(&g_digest_buf[0], sizeof(g_digest_buf));
 }
 
 
@@ -137,13 +138,16 @@ static int mypanic(const char *msg) {
 }
 
 
-static int hex2bin(const uint8_t *hex, uint8_t *bin, uint64_t *bin_len) {
+static int hex2bin(const uint8_t *hex, uint8_t *bin, size_t bin_cap, uint64_t *bin_len) {
     if (hex == NULL || bin == NULL || bin_len == NULL) {
         return (-1);
     }
 
     *bin_len = 0;
     while (*hex) {
+        if (*bin_len >= bin_cap) {
+            return (-3);
+        }
         uint32_t val = 0;
         for (int i = 0; i < 2; i++) {
             uint8_t ch = hex[i];
@@ -198,8 +202,8 @@ static void gkut2_check_rootfs_marker(void *param) {
 		mypanic("GKUT2 rootfs marker has wrong permissions set");
 	}
 
-	if (sb.st_size > SHA256_DIGEST_LENGTH) {
-		mypanic("GKUT2 rootfs marker too long");
+	if (sb.st_size != SHA256_DIGEST_LENGTH) {
+		mypanic("GKUT2 rootfs marker has wrong length");
 	}
 
 	error = kern_openat(td, AT_FDCWD, "/.gkut2_rootfs_marker", UIO_SYSSPACE, O_RDONLY, 0);
@@ -215,22 +219,26 @@ static void gkut2_check_rootfs_marker(void *param) {
 	auio.uio_resid = sb.st_size;
 	auio.uio_segflg = UIO_SYSSPACE;
 	error = kern_readv(td, fd, &auio);
-	if (error) {
+	if (error || auio.uio_resid != 0) {
+		explicit_bzero(buf, sizeof(buf));
 		mypanic("Failed to read GKUT2 rootfs marker");
 	}
-	buf[sb.st_size] = '\0';
 
 	SHA256_Init(&ctx);
 	SHA256_Update(&ctx, &buf[0], sb.st_size);
 	SHA256_Update(&ctx, &g_nonce_buf[0], g_nonce_len);
 	SHA256_Final(&digest[0], &ctx);
 
-	if (memcmp(&digest[0], &g_digest_buf[0], SHA256_DIGEST_LENGTH) != 0) {
+	if (timingsafe_bcmp(&digest[0], &g_digest_buf[0], SHA256_DIGEST_LENGTH) != 0) {
+		explicit_bzero(buf, sizeof(buf));
+		explicit_bzero(digest, sizeof(digest));
 		mypanic("GKUT2 rootfs marker does not match");
 	}
 
 	printf("GKUT2 rootfs marker found and matching - we are done.\n");
-    wipe_secrets();
+	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(digest, sizeof(digest));
+	wipe_secrets();
 
 	error = kern_close(td, fd);
 	if (error) {
@@ -259,13 +267,13 @@ static void gkut2_sanitize_kenv(void *param) {
 		mypanic("GKUT2 retrieved the key but kern.geom.eli.kut2.digest is not set");
 	}
 
-	int status = hex2bin((uint8_t*) nonce, &g_nonce_buf[0], &g_nonce_len);
+	int status = hex2bin((uint8_t*) nonce, &g_nonce_buf[0], sizeof(g_nonce_buf), &g_nonce_len);
 	if (status != 0) {
 		printf("gkut2_sanitize_kenv - hex2bin - nonce - %d\n", status);
 		mypanic("GKUT2 nonce could not be decoded");
 	}
 
-    if (hex2bin((uint8_t*) digest, &g_digest_buf[0], &g_digest_len) != 0) {
+    if (hex2bin((uint8_t*) digest, &g_digest_buf[0], sizeof(g_digest_buf), &g_digest_len) != 0) {
 		mypanic("GKUT2 digest could not be decoded");
 	}
 

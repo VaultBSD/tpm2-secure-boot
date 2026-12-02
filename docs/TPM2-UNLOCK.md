@@ -81,33 +81,38 @@ sudo geli attach -n 0 /dev/ada0p3               # slot 0 = your passphrase
 > holds keys you care about, back them up first. The GELI passphrase is untouched
 > by `tpm2_clear` — it lives in the GELI metadata, not the TPM.
 
-## Case B2 — add a FIDO2 security key as a second factor
+## Case B2 — add a FIDO2 security key (OR fallback or mandatory TPM2 + FIDO2)
 
-The same raw key can also be wrapped for a FIDO2 token, so the disk unlocks when
-the TPM2 policy does not match (firmware/loader update) but the token is present.
-Provision it in the same run with `--fido2`:
+You can combine FIDO2 with TPM2 in two modes:
+
+- **Fallback (`OR`, default when `--fido2` is passed):** TPM2 unlocks unattended; if the PCR policy breaks (firmware/loader update), the loader falls back to FIDO2; if neither works, the recovery passphrase prompt follows.
+- **Mandatory composite (`AND`, `--require-both`):** the 64-byte GELI key is XOR-split into a TPM2-sealed share and a FIDO2-wrapped share (`mode="and"` on the ESP). **Both** a matching TPM2 boot state **and** the FIDO2 token must release their shares; if either is missing or broken, the loader prints the composite recovery banner and falls straight through to the recovery passphrase slot.
 
 ```sh
-# One-time: build the provisioning helper (needs security/libfido2).
-cc -O2 -Wall -o /usr/local/bin/gkut2-fido2-provision \
+# Build the provisioning helper (or install the port with FIDO2 enabled):
+cc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/gkut2-fido2-provision \
     /path/to/patch/script/gkut2-fido2-provision.c \
     -I/usr/local/include -L/usr/local/lib -lfido2 -lcrypto
 
-# Attach with your passphrase, then provision TPM2 + FIDO2 into slot 1.
+# Attach with your passphrase, then provision mandatory TPM2 + FIDO2 into slot 1:
 sudo geli attach /dev/ada0p3
-sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1 --fido2
+sudo python3 /path/to/patch/script/setup_gkut2.py \
+    --geom=ada0p3 --keyno 1 --fido2 --require-both --save-tpm-auth /root/tpm.auth
 #    → "Touch your security key ..." twice, then "Success!"
 ```
 
-Boot-time factor order (all in the loader, no kernel changes):
+Useful FIDO2 options on `setup_gkut2.py`:
 
-1. **TPM2** — unattended, when the PCR policy matches.
-2. **FIDO2** — when TPM2 does not release a key and a token is present; the
-   loader prints `FIDO2: touch your security key to unlock...`.
-3. **Recovery passphrase** — when neither works, the loader prints a short
-   banner and the normal GELI prompt follows (slot 0 in the examples above).
+- `--fido2-scheme hmac-secret|largeblob` (default `hmac-secret`, works with non-resident credentials and optional `clientPin`; `largeblob` preserves CTAP2.1 `largeBlobKey` mode).
+- `--fido2-pin <pin>`: supply the token's `clientPin` non-interactively during provisioning (if omitted and the token has a PIN, `gkut2-fido2-provision` prompts interactively; at boot, the loader prompts `FIDO2 PIN: `).
+- `--fido2-device <dev>`: override auto-discovery (`fido_dev_info_manifest`).
 
-Details, blob format and the QEMU test recipe: `docs/FIDO2-DESIGN.md`.
+Boot-time flow (all in the EFI loader; kernel verification remains factor-agnostic):
+
+1. **Composite (`--require-both`):** TPM2 unseals its 64-byte share over an ECC P-256 salted/encrypted session -> FIDO2 prompts PIN (if configured) and `"FIDO2: touch your security key to unlock..."` -> loader XORs both shares -> `geli_add_key()`. Missing either factor falls straight to the recovery passphrase prompt.
+2. **Fallback (`OR`):** TPM2 unlocks unattended; only if TPM2 fails does the loader try FIDO2 before falling back to recovery.
+
+Details, blob format, crypto/CBOR hardening, and the QEMU test recipe: `docs/FIDO2-DESIGN.md`.
 
 ## Case C — encrypted root (automatic boot-time unlock)
 
@@ -122,9 +127,15 @@ sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1
 sudo reboot
 ```
 
-The loader releases the TPM2 key and unlocks the root GELI provider before the
-kernel mounts it — no passphrase prompt on a trusted boot. Keep the passphrase
-(slot 0) for recovery.
+The loader releases the TPM2 (and, with `--fido2`, FIDO2) key and unlocks the
+root GELI provider before the kernel mounts it — no passphrase prompt on a
+trusted boot. Keep the passphrase (slot 0) for recovery.
+
+> **Root partition notes:** FreeBSD's EFI `geliboot` only probes partitions
+> carrying **both** the `BOOT` (`-b`) and `GELIBOOT` (`-g`) flags (`geli init -b -g`
+> or `geli configure -g /dev/ada0p3`), and because `g_eli` attaches directly to
+> `/dev/ada0p3`, use `/dev/ada0p3.eli` (rather than `/dev/gpt/...eli`) in
+> `/etc/fstab` and `/boot/loader.conf`.
 
 ## Verify the TPM releases the key (independent check)
 
@@ -145,20 +156,24 @@ sudo tpm2_flushcontext -t -l; sudo rm -f /tmp/gk.plain
 
 ## Re-provisioning (after firmware / loader / Secure Boot changes)
 
-The PCR policy is baked from the **current** boot measurements. If you change the
-loader, firmware, boot order, or Secure Boot state, the policy no longer matches
-and the disk falls back to the passphrase. To re-bind:
+The PCR policy is baked from the **current** boot measurements (plus an ECC
+P-256 primary key for two-session salted/encrypted `TPM2_EncryptDecrypt2` response
+decryption). If you change the loader, firmware, boot order, or Secure Boot
+state, the policy no longer matches and the disk falls back to recovery (or
+FIDO2 in `OR` mode). To re-bind without clearing the TPM, pass the owner auth
+saved earlier via `--save-tpm-auth`:
 
 ```sh
-# setup_gkut2.py is ONE-SHOT per TPM (it runs tpm2_clear with no auth, which
-# fails once the TPM has auths set). Clear the TPM first, then re-provision:
-sudo tpm2_clear                               # needs lockout auth, or clear via firmware
 sudo geli attach /dev/ada0p3                  # with your recovery passphrase
-sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1
+sudo python3 /path/to/patch/script/setup_gkut2.py \
+    --geom=ada0p3 --keyno 1 --fido2 --require-both \
+    --no-clear --owner-auth-file /root/tpm.auth
 sudo reboot
 ```
 
-In the QEMU lab, `lab/factory-reset.sh` wipes the virtual TPM for you.
+Or if you did not save the TPM owner auth (default one-shot mode), clear the
+TPM first (`sudo tpm2_clear`, or `lab/factory-reset.sh` in QEMU) and run
+`setup_gkut2.py` cleanly.
 
 ## Recovery / safety
 

@@ -25,15 +25,16 @@ UEFI firmware (measures boot into TPM PCRs)
 
 | Capability | State |
 |---|---|
-| Patch applies to stable/15, releng/15.1, releng/15.2 | ✅ verified |
-| Kernel + EFI loader build on 15.1 | ✅ verified (zero errors) |
-| TPM2 releases the GELI key (PCR policy `sha256:0,2,4,7,8`) | ✅ verified |
-| Loader → kernel marker/nonce chain, consecutive boots | ✅ verified |
+| Patch applies to stable/15, releng/15.1, releng/15.2 | ✅ verified (`lab/check_branches.py`) |
+| Kernel + all 4 EFI loader flavors build on 15.1 | ✅ verified (zero errors) |
+| TPM2 releases GELI key (`sha256:0,2,4,7,8`, ECC P-256 primary, salted response encryption) | ✅ verified |
+| Loader → kernel marker/nonce chain & `kenv` sanitization | ✅ verified (`timingsafe_bcmp`) |
 | UEFI Secure Boot: signed loader accepted, unsigned rejected | ✅ verified (OVMF) |
 | PCR policy binds Secure Boot state (PCR7) | ✅ verified |
-| GELI **root** auto-unlock on a physical device | ⏳ deploy per `docs/INSTALL.md` |
-| FIDO2 security key as a second unlock factor | ✅ verified in QEMU (`docs/FIDO2-DESIGN.md`) |
-| Recovery passphrase fallback with a friendly loader banner | ✅ verified |
+| Mandatory composite unlock (**TPM2 AND FIDO2** XOR-split, `--require-both`) | ✅ verified in QEMU (`sbe-clean` + encrypted root) |
+| FIDO2 factor (`hmac-secret` default, `clientPin` prompt, `largeBlobKey`, `hkdf-v1`) | ✅ verified in QEMU (`docs/FIDO2-DESIGN.md`) |
+| **GELI-encrypted root** auto-unlock (`geli -b -g`, unattended + recovery fallback) | ✅ verified in QEMU (`sbe-geliroot`); real hardware deploy per `docs/INSTALL.md` |
+| Recovery passphrase fallback with clear single/composite banner | ✅ verified |
 
 > **Hardware note:** FreeBSD 15.1's kernel `tpm(4)` driver is **TIS/FIFO-only**
 > (ACPI `MSFT0101`). The boot-time unlock works with any TPM the firmware exposes
@@ -50,7 +51,7 @@ UEFI firmware (measures boot into TPM PCRs)
 | [docs/SECURE-BOOT-KEYS.md](docs/SECURE-BOOT-KEYS.md) | Generate Secure Boot keys, sign the loader, enroll PK/KEK/db |
 | [docs/TPM2-UNLOCK.md](docs/TPM2-UNLOCK.md) | Configure TPM2 unlock — fresh **and already-encrypted** disks, recovery |
 | [docs/INSTALLER-INTEGRATION.md](docs/INSTALLER-INTEGRATION.md) | Wire this into `bsdinstall` so it is configured during installation |
-| [docs/FIDO2-DESIGN.md](docs/FIDO2-DESIGN.md) | FIDO2 unlock factor: `largeBlobKey` design, provisioning, QEMU test recipe |
+| [docs/FIDO2-DESIGN.md](docs/FIDO2-DESIGN.md) | FIDO2 + composite `TPM2 AND FIDO2` design (`hmac-secret`, `clientPin`, `largeBlobKey`, `hkdf-v1`) |
 | [docs/LAB.md](docs/LAB.md) | Reproduce everything in QEMU with a virtual TPM (no hardware needed) |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | Exactly what was run on a clean FreeBSD 15.1 system, and the results |
 
@@ -82,5 +83,4 @@ lab scripts © 2026 VaultBSD contributors. See [LICENSE](LICENSE).
 - **Always keep a recovery passphrase** in a separate GELI key slot. A changed
   firmware, cleared TPM, or broken PCR policy otherwise locks you out.
 - Test on a spare disk / VM before touching a production root filesystem.
-- Provisioning is **one-shot per TPM** (it clears the TPM); re-provision only
-  after deliberately clearing it.
+- Provisioning clears the TPM by default; pass `--save-tpm-auth <path>` and reuse `--no-clear --owner-auth-file <path>` when re-baking PCRs without clearing other TPM objects.
