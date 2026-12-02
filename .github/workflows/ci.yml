@@ -45,7 +45,7 @@ jobs:
             if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
               rm -rf /usr/ports
               git clone --depth=1 --filter=blob:none --sparse                 https://git.FreeBSD.org/ports.git /usr/ports
-              git -C /usr/ports sparse-checkout set --no-cone                 /Mk /Templates /Keywords /GIDs /UIDs
+              git -C /usr/ports sparse-checkout set --no-cone                 /Mk /Templates /Keywords /GIDs /UIDs /lang/python*
             fi
           run: |
             set -eu
@@ -57,6 +57,8 @@ jobs:
             mkdir -p /usr/ports/security/tpm2-secure-boot /usr/ports/distfiles /usr/ports/packages
             cp -R port/security/tpm2-secure-boot/* /usr/ports/security/tpm2-secure-boot/
             git -C /usr/ports add --sparse security/tpm2-secure-boot
+            PY_VER=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+            echo "DEFAULT_VERSIONS+= python=${PY_VER} python3=${PY_VER}" >> /etc/make.conf
             DEVELOPER=yes portlint -AC /usr/ports/security/tpm2-secure-boot
 
             cd /usr/ports/security/tpm2-secure-boot
