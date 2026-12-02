@@ -1,6 +1,6 @@
 PORTNAME=	tpm2-secure-boot
 DISTVERSIONPREFIX=	v
-DISTVERSION=	0.1.0
+DISTVERSION=	0.0.1
 CATEGORIES=	security
 
 MAINTAINER=	skynet.vasyl@gmail.com
