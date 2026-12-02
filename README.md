@@ -27,7 +27,8 @@ UEFI firmware (measures boot into TPM PCRs)
 | UEFI Secure Boot: signed loader accepted, unsigned rejected | ✅ verified (OVMF) |
 | PCR policy binds Secure Boot state (PCR7) | ✅ verified |
 | GELI **root** auto-unlock on a physical device | ⏳ deploy per `docs/INSTALL.md` |
-| FIDO2 as an alternative unlock factor | 📝 design only (`docs/FIDO2-DESIGN.md`) |
+| FIDO2 security key as a second unlock factor | ✅ verified in QEMU (`docs/FIDO2-DESIGN.md`) |
+| Recovery passphrase fallback with a friendly loader banner | ✅ verified |
 
 > **Hardware note:** FreeBSD 15.1's kernel `tpm(4)` driver is **TIS/FIFO-only**
 > (ACPI `MSFT0101`). The boot-time unlock works with any TPM the firmware exposes
@@ -43,7 +44,7 @@ UEFI firmware (measures boot into TPM PCRs)
 | [docs/SECURE-BOOT-KEYS.md](docs/SECURE-BOOT-KEYS.md) | Generate Secure Boot keys, sign the loader, enroll PK/KEK/db |
 | [docs/TPM2-UNLOCK.md](docs/TPM2-UNLOCK.md) | Configure TPM2 unlock — fresh **and already-encrypted** disks, recovery |
 | [docs/INSTALLER-INTEGRATION.md](docs/INSTALLER-INTEGRATION.md) | Wire this into `bsdinstall` so it is configured during installation |
-| [docs/FIDO2-DESIGN.md](docs/FIDO2-DESIGN.md) | Design for a future FIDO2 unlock factor (no kernel changes) |
+| [docs/FIDO2-DESIGN.md](docs/FIDO2-DESIGN.md) | FIDO2 unlock factor: `largeBlobKey` design, provisioning, QEMU test recipe |
 | [docs/LAB.md](docs/LAB.md) | Reproduce everything in QEMU with a virtual TPM (no hardware needed) |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | Exactly what was run on a clean FreeBSD 15.1 system, and the results |
 

@@ -1,23 +1,25 @@
-# FIDO2 unlock factor — design (future work)
+# FIDO2 unlock factor — design and implementation
 
-Status: **DESIGN ONLY**. No FIDO2 code exists yet. This document specifies how to
-add a FIDO2 (CTAP2 `hmac-secret`) factor that unlocks the *same* GELI key as the
-TPM2/GKUT2 factor, so the two coexist and the kernel half needs **zero changes**.
+Status: **IMPLEMENTED and verified in QEMU** (FreeBSD 15.1, OVMF, emulated
+CanoKey). The loader releases the *same* GELI key as the TPM2/GKUT2 factor, so
+the kernel half needs **zero changes**.
 
 Read `docs/INSTALL.md` / `docs/TPM2-UNLOCK.md` and the patch sources
-(`patch/stand/efi/loader/gkut2{flow,early,late,dec}.c`,
-`patch/sys/kern/gkut2cpm.c`, `patch/script/setup_gkut2.py`) for the baseline
-this extends.
+(`patch/stand/efi/loader/gkut2{flow,hid,cbor,fido2}.c`,
+`patch/sys/kern/gkut2cpm.c`, `patch/script/setup_gkut2.py`,
+`patch/script/gkut2-fido2-provision.c`) for the full picture.
 
 ## 1. Goal / non-goals
 
-Goal: a user-present FIDO2 authenticator (USB HID, CTAP2, `hmac-secret`
-extension) can release the GELI key at boot, as an alternative to the TPM2 PCR
-policy. Useful when the PCR policy breaks (firmware/loader update) or when the
-operator wants possession-based rather than machine-bound unlock.
+Goal: a user-present FIDO2 authenticator (USB HID, CTAP2) can release the GELI
+key at boot, as an alternative to the TPM2 PCR policy. Useful when the PCR
+policy breaks (firmware/loader update) or when the operator wants
+possession-based rather than machine-bound unlock. If neither factor works, the
+loader prints a friendly banner and the normal GELI recovery passphrase prompt
+follows.
 
-Non-goals (this round): no loader USB stack, no CTAP2 implementation, no
-provisioning code. Those are the future work items in §4–§5.
+Non-goals: no PIN/UV entry in the loader, no backup-token management UI, no
+kernel changes.
 
 ## 2. Why the kernel needs no changes
 
@@ -34,160 +36,190 @@ The kernel half is **factor-agnostic**. It only ever sees:
 kernel cannot tell TPM2 from FIDO2. **Keep `salt` and `geli_key` shared across
 factors.** Only the loader's key-release step differs.
 
-## 3. Key-wrap scheme
+The released key reaches the kernel through the standard GELI key buffer
+(`geli_add_key()` → `geli_export_key_metadata()` → `MODINFOMD_KEYBUF`), exactly
+as for TPM2. `g_eli_taste()` tries every key-buffer entry against every slot.
+
+## 3. Why `largeBlobKey`, not `hmac-secret`
+
+The original design used CTAP2 `hmac-secret`. That extension's *getAssertion*
+input requires a P-256 ECDH key agreement (`keyAgreement` + `saltEnc` +
+`saltAuth`), and the EFI loader has no ECDH/P-256 code — adding it would mean a
+new crypto primitive in the boot path.
+
+CTAP2 `largeBlobKey` returns a **32-byte deterministic per-credential secret**
+with no ECDH, no PIN/UV and no salt exchange: the request is just
+`extensions: {"largeBlobKey": true}` and the response carries the key as a
+32-byte string. CanoKey (and other CTAP2.1 keys) advertise it in `getInfo`.
+Security is equivalent to a PIN-less `hmac-secret` credential: possession of the
+token plus user presence.
+
+## 4. Key-wrap scheme
 
 TPM2 factor (existing): `geli_key.enc = AES-128-CFB(symkey, IV, geli_key)`, where
 `symkey` is a TPM2 storage key released only when the PCR policy matches.
 
-FIDO2 factor (new):
+FIDO2 factor:
 
 ```
-shared = CTAP2 hmac-secret(credential, salt2)      # 32 B, authenticator-bound
-key.enc = AES-256-CFB(shared, IV2, geli_key)       # same plaintext geli_key
-key.mac = HMAC-SHA256(shared, IV2 ‖ key.enc)       # encrypt-then-MAC
+wrap    = CTAP2 largeBlobKey(credential)          # 32 B, authenticator-bound
+key.enc = AES-256-CBC(wrap, iv2, geli_key)        # raw CBC, no padding (64 B)
+key.mac = HMAC-SHA256(wrap, iv2 ‖ key.enc)        # encrypt-then-MAC
 ```
 
-- `salt2` is a fresh 32 B public value stored on the ESP (distinct from the GELI
-  `salt`). `hmac-secret` is deterministic per `(credential, salt2)` and only the
-  authenticator can compute it; the ESP blob is useless without the token.
-- **Cipher choice:** reuse the loader's existing AES-CFB + SHA256/HMAC
-  primitives (`g_eli_crypto_*`, already linked for GELI) rather than adding
-  AES-GCM. CFB is unauthenticated, so the explicit encrypt-then-MAC `key.mac` is
-  mandatory and must be checked *before* decrypting. This avoids new loader
-  crypto. (If GCM is preferred later, it is a self-contained addition; the blob
-  format below reserves an `alg` field for it.)
-- The decrypted `geli_key` feeds the *same* `geli_add_key()` path as TPM2
-  (`gkut2flow.c:96-99`), so root unlock and the marker check are unchanged.
+- The credential is **resident** (`rk: true`) with the `largeBlobKey` extension;
+  the authenticator stores the flag and returns the same 32-byte secret on every
+  `getAssertion` for that credential.
+- **Cipher choice:** the loader already has AES-CBC (`geliboot_crypt`,
+  `CRYPTO_AES_CBC`) and SHA256/HMAC for GELI. No new crypto. CBC is
+  unauthenticated, so `key.mac` is mandatory and is checked *before* decrypting.
+  Padding is disabled on both sides: the plaintext is exactly 64 bytes.
+- The decrypted `geli_key` feeds the *same* `geli_add_key()` path as TPM2, so
+  root unlock and the marker check are unchanged.
 
-## 4. ESP layout
+## 5. ESP layout
 
 The loader reads the **5-char** dir `/efi/freebsd/gkut2/` (the `GKOUT` macro).
 A stray 6-char `gkout2/` dir already caused a provisioning-drift incident — do
-not introduce lookalike names. Put the FIDO2 blob set in a subdirectory:
+not introduce lookalike names. The FIDO2 blob set lives in a subdirectory:
 
 ```
 /efi/freebsd/gkut2/            # existing TPM2 blobs (unchanged)
     salt  iv  policy_pcr  primary_handle  sym.pub  sym.priv  geli_key.enc
-/efi/freebsd/gkut2/fido2/      # new
+/efi/freebsd/gkut2/fido2/
     cred_id      # CTAP2 credential ID (binary)
-    rp_id        # relying-party ID string (e.g. "freebsd-geli")
-    salt2        # 32 B public hmac-secret salt
-    iv2          # 16 B AES-CFB IV
-    key.enc      # AES-256-CFB(shared, iv2, geli_key)
-    key.mac      # HMAC-SHA256(shared, iv2 ‖ key.enc)
-    alg          # "aes256cfb-hmac-sha256" (future: "aes256gcm")
+    rp_id        # relying-party ID string ("vaultbsd.local")
+    iv2          # 16 B AES-CBC IV
+    key.enc      # AES-256-CBC(wrap, iv2, geli_key), 64 B
+    key.mac      # HMAC-SHA256(wrap, iv2 ‖ key.enc), 32 B
 ```
 
 `gkut2_efi_read_file()` opens full paths via SimpleFS, so a subdirectory works
 without changing the 5-char constant.
 
-## 5. Loader work items (the bulk of the future effort)
+## 6. Loader implementation
 
-The EFI loader has **no USB stack** today. `EFI_USB_IO_PROTOCOL` is the firmware
-interface for raw USB. New code, in rough dependency order:
+| File | Role |
+|---|---|
+| `stand/efi/include/Protocol/UsbIo.h` | Minimal `EFI_USB_IO_PROTOCOL` (the loader ships the GUID but not the struct). Function order must match EDK2 exactly. |
+| `stand/efi/loader/gkut2hid.c` | Find the FIDO HID interface (report-descriptor usage page `0xF1D0`), CTAPHID INIT + 64-byte report framing, keepalive (`0xBB`) handling. |
+| `stand/efi/loader/gkut2cbor.c` | Minimal CBOR encoder/decoder for the CTAP2 messages. |
+| `stand/efi/loader/gkut2fido2.c` | `getAssertion` with `largeBlobKey`, MAC check, AES-CBC unwrap, read the shared `salt`. |
+| `stand/efi/loader/gkut2flow.c` | Factor order: TPM2 → FIDO2 → recovery banner. |
 
-1. **USB HID transport** over `EFI_USB_IO_PROTOCOL`: enumerate HID devices,
-   interrupt IN/OUT reports, 64-byte report framing.
-2. **CTAP2 CBOR**: `authenticatorGetInfo`, `authenticatorGetAssertion` with the
-   `hmac-secret` extension (CTAP2.1 `hmac-secret-mc` if multiple credentials).
-   Minimal CBOR encoder/decoder (the loader has no CBOR today).
-3. **pinUvAuthProtocol2** if the credential has a PIN: ECDH + HKDF + AES-CBC
-   pinUvAuth token. (Skip for PIN-less lab credentials; required for production.)
-4. **User presence / touch**: poll for the touch assertion, with a timeout and a
-   clear on-screen prompt; fall back gracefully if no token/touch.
-5. **Factor selection** in `gkut2_early()`: try TPM2 first (unattended). On TPM2
-   failure (e.g. PCR mismatch → `Tpm2Load`/`EncryptDecrypt2` error), if a FIDO2
-   blob set exists, prompt for the token and run the FIDO2 release. Both feed
-   `geli_add_key()`. Keep the existing wipe + 10 s pause + `efi_exit` fallback to
-   manual passphrase on total failure.
+Factor selection in `gkut2_early()`: try TPM2 first (unattended). If it does not
+release a key, try FIDO2. Both feed `geli_add_key()`. If neither works, the
+loader prints a short explanation and returns success so the normal GELI
+passphrase prompt (the recovery secret) is shown.
 
-Hook point: `gkut2_early()` (`gkut2flow.c:61`) after `gkut2_decrypt_key()` fails,
-before `goto Error`. The FIDO2 path produces the same `state->geli_key` +
-`state->salt`, so `gkut2_late()` and the kernel are untouched.
+USB notes that cost real debugging time:
 
-## 6. Provisioning flow (guest userspace)
+- OVMF reports a short control transfer (report descriptor smaller than the
+  requested buffer) as `EFI_DEVICE_ERROR`; the bytes are still valid, so the
+  descriptor scan must not treat that as fatal.
+- **OVMF's UHCI driver cannot send interrupt OUT transfers** (it hardcodes
+  `EfiUsbDataIn` in `Uhci2SyncInterruptTransfer`). The key must be attached to
+  `qemu-xhci` (or a real xHCI/EHCI controller), never to `-usb`/UHCI.
 
-Use ports `security/libfido2` (`fido2-cred`, `fido2-assert`) — no loader code
-needed to *provision*:
+## 7. Provisioning (guest userspace)
 
-1. Create a credential with the `hmac-secret` extension:
-   `fido2-cred make -h -t cred_param` (rp_id, user, PIN/UV as configured).
-2. `fido2-assert` with `salt2` → `shared` (32 B).
-3. Wrap the **same `geli_key`** the TPM2 factor uses (§3) → write the `fido2/`
-   blob set.
-4. **Keep a recovery passphrase in GELI key slot 1** (`geli setkey -n 1 -J
-   passfile`) so a lost token *and* a broken TPM is still recoverable. Slot 0 is
-   the TPM/FIDO2 key; slot 1 is the human recovery secret.
+`patch/script/gkut2-fido2-provision.c` uses `security/libfido2` + base
+`libcrypto`:
 
-Extend `setup_gkut2.py` with a `--fido2` mode (or a sibling script) that reuses
-the already-generated `geli_key`/`salt` rather than generating new ones.
+```sh
+cc -O2 -Wall -o gkut2-fido2-provision gkut2-fido2-provision.c \
+    -I/usr/local/include -L/usr/local/lib -lfido2 -lcrypto
+sudo ./gkut2-fido2-provision -k geli_key.bin [-d /dev/uhid0] \
+    [-g /boot/efi/efi/freebsd/gkut2]
+```
 
-## 7. Threat model comparison
+It creates the resident credential, reads the `largeBlobKey`, wraps the key and
+writes the blob set. The key file must be **exactly 64 bytes**.
 
-| Property | TPM2 (GKUT2) | FIDO2 (hmac-secret) |
+`setup_gkut2.py --fido2` runs it automatically with the same plaintext key the
+TPM2 factor wraps, before the key file is wiped:
+
+```sh
+sudo python3 setup_gkut2.py --geom <provider> --keyno 1 --fido2
+```
+
+GELI slots: the raw (TPM/FIDO2) key goes into the slot(s) given by `--keyno`;
+keep a human recovery passphrase in the other slot. With `--keyno 1`, slot 0 is
+the recovery passphrase and slot 1 is the shared raw key.
+
+> **Bug fixed here:** upstream wiped the key file with `open(..., 'ab')` *before*
+> `geli setkey`. Append mode ignores `seek(0)`, so the file grew to 128 bytes —
+> and `geli` hashes the **whole** key file, so the installed User Key could never
+> match the loader's `HMAC(geli_key)`. The wipe now happens after `setkey` and
+> truncates.
+
+## 8. Threat model comparison
+
+| Property | TPM2 (GKUT2) | FIDO2 (largeBlobKey) |
 |---|---|---|
-| Binding | machine + boot state (PCR 0,2,4,7,8) | possession of token (+PIN +touch) |
+| Binding | machine + boot state (PCR 0,2,4,7,8) | possession of token + touch |
 | Unattended boot | yes | no (touch required) |
 | Firmware/loader update | breaks PCR policy → re-bake | unaffected |
-| Offline attack on ESP blob | infeasible without TPM | infeasible without token (32 B secret) |
+| Offline attack on ESP blob | infeasible without TPM | infeasible without token |
 | Stolen disk + ESP | safe (TPM-bound) | safe (token-bound) |
-| Stolen token | n/a | risk if PIN-less; PIN + UV mitigates |
-| Lost factor | re-provision (factory reset) | use TPM2 factor or slot-1 passphrase |
+| Stolen token | n/a | risk: PIN-less, touch only |
+| Lost factor | re-provision (factory reset) | use TPM2 or the recovery passphrase |
 
 Revocation (either factor compromised): generate a new `geli_key`, re-wrap for
-**both** factors, `geli setkey -n 0`, rewrite the marker. The shared-key design
-means one rotation covers both.
+**both** factors, `geli setkey`, rewrite the marker. The shared-key design means
+one rotation covers both.
 
-## 8. Open questions
+## 9. Testing — no physical key required
 
-- PIN-less lab credential vs production PIN/UV: which to ship first?
-- Multiple FIDO2 tokens (backup token) — CTAP2.1 `hmac-secret-mc` or one
-  credential per token with separate blob sets?
-- Should FIDO2 be tried *before* TPM2 when a token is inserted (user intent), or
-  always TPM2-first? Current proposal: TPM2-first, FIDO2 on failure.
-- USB HID in the loader: reuse any existing `stand` USB code, or write minimal
-  `EFI_USB_IO_PROTOCOL` HID from scratch? (Survey `stand/efi` first.)
+QEMU emulates a FIDO2 authenticator with the `canokey` device
+(`libcanokey-qemu`). `lab/build-qemu.sh` builds QEMU + the library in one
+command and applies one necessary emulator fix:
 
-## 9. Sequencing
+> **canokey-qemu bug:** `USBD_ConfigurationDescriptor()` reported a length that
+> always included the optional (disabled) keyboard interface — 32 bytes more
+> than the descriptor it returned. OVMF trusts that length, rejects the
+> descriptor and never configures the HID endpoints, so the key answers on EP0
+> but has no usable interrupt pipes. The build script patches it to report the
+> real `wTotalLength`.
 
-This factor is independent of the TPM2 Secure Boot work and can be built after
-it. The shared-key + factor-agnostic-kernel design means adding FIDO2 later does
-not disturb the proven TPM2 path. Do the TPM2 gates first (auto-unlock + Secure
-Boot enforcement + GELI root), then implement §5–§6.
+Run the lab with the key on xHCI:
 
-## 10. Testing — no physical key required
+```sh
+SBE_FIDO2_KEY=1 SBE_SCRATCH_DISK=1 lab/run-secure-boot.sh sbe-test
+# or manually:
+qemu-system-x86_64 -device qemu-xhci,id=xhci \
+    -device canokey,bus=xhci.0,file=$HOME/.canokey-file ...
+```
 
-You do **not** need a physical FIDO2 key to develop/test this in a VM. QEMU
-(mainline, incl. QEMU 11) emulates a FIDO2 authenticator with the **HMAC-secret**
-extension via the `canokey` device — the exact extension §3 uses.
+Do **not** pre-create the key file: an empty file makes littlefs report a
+corrupted dir pair. QEMU/canokey fabricate it on first use. The build uses
+`ENABLE_DUMB_DONGLE`, so user presence is auto-satisfied (no touch needed).
 
-- **Emulated key (recommended for development):** build
-  [`canokey-qemu`](https://github.com/canokeys/canokey-qemu) (`libcanokey-qemu`)
-  and QEMU with `--enable-canokey`, then:
+For a full GELI end-to-end test on a scratch disk (not an encrypted root):
 
-  ```sh
-  qemu-system-x86_64 -usb -device canokey,file=$HOME/.canokey-file ...
-  ```
+```sh
+sudo geli init -b -s 4096 -l 256 -J recovery.pass /dev/vtbd1   # -b = BOOT flag
+sudo geli attach -j recovery.pass /dev/vtbd1
+sudo python3 setup_gkut2.py --geom vtbd1 --keyno 1 --fido2
+echo 'geom_eli_load="YES"' >> /boot/loader.conf
+```
 
-  The guest sees a real USB FIDO2 device (`20a0:42d4` CanoKey). It supports
-  Ed25519 + HMAC-secret, discoverable credentials, PIN/UV. Debugging aids:
-  `-DQEMU_DEBUG_OUTPUT=ON` (inside-the-key trace), `--trace "canokey_*"`, and
-  `pcap=key.pcap` (capture guest↔key USB packets) — ideal for bringing up the
-  loader's CTAP2/HID stack (§5). Limitation: one CanoKey per QEMU instance.
-  Docs: <https://www.qemu.org/docs/master/system/devices/canokey.html>.
-  (QEMU's `usb-u2f` device is CTAP1/U2F only — no HMAC-secret — so use `canokey`.)
+The **BOOT flag** (`geli init -b` / `geli configure -b`) is required:
+`g_eli_taste()` refuses to auto-attach providers without it. `geom_eli_load`
+makes sure the class is present before the disk is tasted.
 
-- **Physical key + USB passthrough (most realistic):** pass a real key through
-  with `-device usb-host,vendorid=…,productid=…` (or `hostbus`/`hostaddr`).
-  Exercises real touch/PIN behavior.
+Physical keys work too: pass one through with
+`-device usb-host,vendorid=…,productid=…` and use the same provisioning helper.
 
-- **Crypto-only, no USB at all:** the `hmac-secret` derivation and key
-  wrap/unwrap (§3) can be tested in userspace with a software authenticator
-  (e.g. `python-fido2`), since `hmac-secret` is deterministic per
-  `(credential, salt2)`. This validates provisioning + the wrap scheme without
-  any USB or boot — but does **not** exercise the loader's USB/CTAP2 stack.
+## 10. Verified evidence (QEMU, FreeBSD 15.1)
 
-> Note: the distro QEMU may not be built with `--enable-canokey`; you may need to
-> build QEMU (or use the `canokeys/qemu` fork) with `libcanokey-qemu`. And recall
-> there is **no FIDO2 loader code yet** — this section describes how to test once
-> §5–§6 are implemented.
+Same provisioning, same GELI scratch volume, three consecutive boots:
+
+| Boot | Condition | Loader output | Kernel result |
+|---|---|---|---|
+| 1 | TPM2 blobs present | marker matched, no FIDO2 prompt | `vtbd1.eli` ACTIVE, `UsedKey: 1` |
+| 2 | `geli_key.enc` hidden | `FIDO2: key released` | `vtbd1.eli` ACTIVE, `UsedKey: 1` |
+| 3 | TPM2 **and** FIDO2 blobs hidden | recovery banner + `Enter passphrase for vtbd1:` | recovery passphrase → `UsedKey: 0` |
+
+Restoring the TPM2 blob returned boot 1 behaviour. No passphrase was typed in
+boots 1 and 2.

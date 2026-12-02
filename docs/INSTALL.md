@@ -187,8 +187,9 @@ ls /dev/tpm*        # /dev/tpm0 (see §0 if missing)
 That message means the patched kernel **and** loader are running correctly.
 
 **Next:** configure the actual disk unlock in [`TPM2-UNLOCK.md`](TPM2-UNLOCK.md)
-(fresh volume, already-encrypted disk, or encrypted root). Optionally add Secure
-Boot with [`SECURE-BOOT-KEYS.md`](SECURE-BOOT-KEYS.md).
+(fresh volume, already-encrypted disk, or encrypted root). Optionally add a FIDO2
+security key as a second factor (`--fido2`, Case B2 there) and Secure Boot with
+[`SECURE-BOOT-KEYS.md`](SECURE-BOOT-KEYS.md).
 
 ---
 
@@ -220,3 +221,5 @@ No TPM wipe is needed to roll back the kernel/loader.
 | `setup_gkut2.py` fails at `tpm2_clear` (exit 3) | TPM already provisioned — clear it first (one-shot per TPM, see `TPM2-UNLOCK.md`) |
 | Boot drops to single-user, ESP inconsistency | abrupt power loss corrupted the ESP; `fsck_msdosfs -y /dev/gpt/efiboot0` |
 | Disk won't unlock after firmware update | PCR changed — re-provision; use your recovery passphrase meanwhile |
+| `FIDO2: no security key found` | token not on an xHCI/EHCI controller (OVMF's UHCI cannot send CTAPHID reports), or no `fido2/` blob set on the ESP |
+| GELI data volume not auto-attached at boot | missing BOOT flag (`geli configure -b /dev/…`) or `geom_eli_load="YES"` in `/boot/loader.conf` |

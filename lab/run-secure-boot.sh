@@ -144,16 +144,26 @@ if [[ -f "$VARDIR/seed.iso" ]] && [[ ! -f "$VARDIR/.seed-used" ]]; then
     touch "$VARDIR/.seed-used"
     QEMU_ARGS+=(-drive "file=$VARDIR/seed.iso,media=cdrom,readonly=on")
 fi
-# Optional 4 GB scratch disk for GELI/KGUT2 experiments (SBE_SCRATCH_DISK=1).
+# Optional 4 GB scratch disk for GELI/GKUT2 experiments (SBE_SCRATCH_DISK=1).
 # q35's root PCIe bus cannot hotplug, so it must be present at launch;
 # the VM reuses its saved swtpm state on restart.
-if [[ ${SBE_SCRATCH_DISK:-0} == 1 && $VM == sbe-test ]]; then
+if [[ ${SBE_SCRATCH_DISK:-0} == 1 ]]; then
     [[ -f "$VARDIR/geli-scratch.img" ]] || {
         echo "creating 4G GELI scratch disk"
         qemu-img create -f qcow2 "$VARDIR/geli-scratch.img" 4G >/dev/null
     }
     QEMU_ARGS+=(-drive "file=$VARDIR/geli-scratch.img,if=none,id=scratch0" \
                 -device "virtio-blk-pci,drive=scratch0")
+fi
+# Optional virtual FIDO2 security key (SBE_FIDO2_KEY=1), backed by libcanokey-qemu.
+# It MUST hang off qemu-xhci: OVMF's UHCI driver only ever issues IN tokens for
+# synchronous interrupt transfers, so CTAPHID reports could never be sent.
+# Do not pre-create the key file: an empty file makes littlefs report a
+# corrupted dir pair; QEMU/canokey fabricate it on first use.
+if [[ ${SBE_FIDO2_KEY:-0} == 1 ]]; then
+    CANOKEY_FILE=${SBE_CANOKEY_FILE:-$HOME/.canokey-file}
+    QEMU_ARGS+=(-device "qemu-xhci,id=xhci" \
+                -device "canokey,bus=xhci.0,file=$CANOKEY_FILE")
 fi
 QEMU_ARGS+=(
     -device virtio-rng-pci

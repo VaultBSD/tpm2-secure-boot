@@ -3,8 +3,8 @@
 #
 # Build QEMU with every feature this project needs, in one command:
 #   KVM, TPM emulator backend (tpm-tis + -tpmdev emulator), canokey (FIDO2 /
-#   CTAP2 with HMAC-secret), OpenGL/egl-headless, VNC, libusb passthrough,
-#   slirp user-net, virtio, qcow2.
+#   CTAP2 with the largeBlobKey extension), OpenGL/egl-headless, VNC, libusb
+#   passthrough, slirp user-net, virtio, qcow2.
 #
 # It first builds + installs libcanokey-qemu (the canokey device needs it at
 # QEMU build time), then fetches and builds QEMU against it.
@@ -108,6 +108,22 @@ s2 = re.sub(r'add_custom_target\(\s*gitrev\b.*?\n    \)', new, s, count=1, flags
 open(p, "w").write(s2 if s2 != s else s)
 PY
 
+# canokey bug: USBD_ConfigurationDescriptor() reports a length that always
+# includes the optional (disabled) keyboard interface, i.e. 32 bytes more than
+# the descriptor it returns. OVMF trust the length, rejects the descriptor and
+# never configures the HID endpoints, so the FIDO2 key answers on EP0 but has
+# no usable interrupt pipes. Report the real wTotalLength instead.
+python3 - "$WORKDIR/canokey-qemu/canokey-core/interfaces/USB/device/usbd_desc.c" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+new = ('*length = (uint16_t)(global_buffer[2] | (global_buffer[3] << 8));\n')
+s2 = re.sub(r'\*length\s*=\s*USB_LEN_CFG_DESC.*?;\n', new, s, count=1, flags=re.S)
+if s2 == s and new not in s:
+    sys.exit("canokey config descriptor length pattern not found")
+open(p, "w").write(s2)
+PY
+
 "$CMAKE" -S canokey-qemu -B canokey-build \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release "${CANOKEY_PY_ARGS[@]}"
 "$CMAKE" --build canokey-build -j"$JOBS"
@@ -163,5 +179,8 @@ Done. QEMU installed to $PREFIX/bin/qemu-system-x86_64.
 Ensure $PREFIX/bin is FIRST in PATH so it shadows the distro QEMU:
     export PATH="$PREFIX/bin:\$PATH"
 Then run the lab with the canokey FIDO2 key, e.g.:
-    qemu-system-x86_64 -usb -device canokey,file=\$HOME/.canokey-file ...
+    qemu-system-x86_64 -device qemu-xhci,id=xhci \\
+        -device canokey,bus=xhci.0,file=\$HOME/.canokey-file ...
+(or SBE_FIDO2_KEY=1 ./run-secure-boot.sh sbe-test). Use qemu-xhci, not -usb:
+OVMF's UHCI driver cannot send interrupt OUT transfers, so CTAPHID would fail.
 EOF

@@ -28,8 +28,17 @@ results in the README were verified. You need a Linux host with KVM, QEMU
   export PATH="$HOME/.local/bin:$PATH"  # shadow the distro QEMU
   ```
 
-  It builds `libcanokey-qemu` first, then QEMU against it. Check support with
-  `qemu-system-x86_64 -device canokey,help`. See `docs/FIDO2-DESIGN.md` §10.
+  It builds `libcanokey-qemu` first, then QEMU against it (and patches a
+  canokey config-descriptor length bug that otherwise stops OVMF from
+  configuring the HID endpoints). Check support with
+  `qemu-system-x86_64 -device canokey,help`. See `docs/FIDO2-DESIGN.md` §9.
+
+  Attach the key with `SBE_FIDO2_KEY=1` (it hangs off `qemu-xhci`; OVMF's UHCI
+  driver cannot send CTAPHID reports):
+
+  ```sh
+  SBE_FIDO2_KEY=1 SBE_SCRATCH_DISK=1 ./run-secure-boot.sh sbe-test
+  ```
 
 ## Setup
 

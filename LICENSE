@@ -1,7 +1,8 @@
 BSD 2-Clause License
 
 Copyright (c) 2022, sadaszewski (GKUT2 patch: patch/)
-Copyright (c) 2026, VaultBSD contributors (tools, documentation, lab scripts)
+Copyright (c) 2026, VaultBSD contributors (FIDO2 factor + provisioning helper
+in patch/, tools, documentation, lab scripts)
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

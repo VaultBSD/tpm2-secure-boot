@@ -7,6 +7,7 @@
 #include "gkut2flow.h"
 #include "gkut2util.h"
 #include "gkut2morc.h"
+#include "gkut2fido2.h"
 
 #include "geliboot.h"
 
@@ -59,10 +60,10 @@ static EFI_STATUS gkut2_set_env_vars(GKUT2B_SALT *salt, GKUT2B_GELI_KEY *geli_ke
 
 
 EFI_STATUS gkut2_early(GKUT2_STATE *state) {
-    GKUT2_READ_NECESSARY_RESULT res;
-    EFI_STATUS status;
     struct hmac_ctx hmac;
     UINT8 key[G_ELI_USERKEYLEN];
+    EFI_STATUS status;
+    int have_key = 0;
 
     status = gkut2_request_memory_overwrite();
     if (EFI_ERROR(status)) {
@@ -74,38 +75,40 @@ EFI_STATUS gkut2_early(GKUT2_STATE *state) {
 #endif
     }
 
-    status = gkut2_read_necessary(&res);
-    if (EFI_ERROR(status)) {
-        printf("gkut2_early - gkut2_read_necessary - %lu\n", (unsigned long)status);
-        return status;
+    /* Factor 1: TPM2 (PCR-policy wrapped key). */
+    GKUT2_READ_NECESSARY_RESULT res;
+    if (gkut2_read_necessary(&res) == EFI_SUCCESS) {
+        UINT64 size = sizeof(state->geli_key.buffer);
+        if (gkut2_decrypt_key(&res, &state->geli_key.buffer[0], &size) == EFI_SUCCESS) {
+            state->geli_key.size = size;
+            memcpy(&state->salt.buffer[0], &res.salt.buffer[0], res.salt.size);
+            state->salt.size = res.salt.size;
+            have_key = 1;
+        }
     }
 
-    UINT64 size = sizeof(state->geli_key.buffer);
-    status = gkut2_decrypt_key(&res, &state->geli_key.buffer[0], &size);
-    state->geli_key.size = size;
-    if (EFI_ERROR(status)) {
-        printf("gkut2_early - gkut2_decrypt_key - %lu\n", (unsigned long)status);
-        goto Error;
+    /* Factor 2: FIDO2 security key (largeBlobKey), if TPM2 did not release. */
+    if (!have_key) {
+        if (gkut2_fido2_unlock(state) == EFI_SUCCESS)
+            have_key = 1;
     }
 
-    state->KeyWasDecrypted = 1;
+    if (have_key) {
+        state->KeyWasDecrypted = 1;
+        g_eli_crypto_hmac_init(&hmac, NULL, 0);
+        g_eli_crypto_hmac_update(&hmac, &state->geli_key.buffer[0], state->geli_key.size);
+        g_eli_crypto_hmac_final(&hmac, &key[0], 0);
+        geli_add_key(&key[0]);
+        explicit_bzero(&key[0], sizeof(key));
+        return EFI_SUCCESS;
+    }
 
-    memcpy(&state->salt.buffer[0], &res.salt.buffer[0], res.salt.size);
-    state->salt.size = res.salt.size;
-
-    g_eli_crypto_hmac_init(&hmac, NULL, 0);
-    g_eli_crypto_hmac_update(&hmac, &state->geli_key.buffer[0], state->geli_key.size);
-    g_eli_crypto_hmac_final(&hmac, &key[0], 0);
-    geli_add_key(&key[0]);
-    explicit_bzero(&key[0], sizeof(key));
-
-    return EFI_SUCCESS;
-
-Error:
-    explicit_bzero(&key[0], sizeof(key));
+    /* No automatic factor succeeded: fall back to the recovery passphrase
+     * with a friendly explanation (the GELI prompt follows). */
+    state->KeyWasDecrypted = 0;
     explicit_bzero(&state->geli_key.buffer[0], sizeof(state->geli_key.buffer));
-
-    return status;
+    gkut2_recovery_banner();
+    return EFI_SUCCESS;
 }
 
 

@@ -41,6 +41,9 @@ def patch_stand_makefile(args):
         'SRCS += gkut2tcg.c',
         'SRCS += gkut2util.c',
         'SRCS += gkut2morc.c',
+        'SRCS += gkut2cbor.c',
+        'SRCS += gkut2hid.c',
+        'SRCS += gkut2fido2.c',
         'CFLAGS += -DLOADER_GKUT2',
         '.ifdef LOADER_GKUT2_PCRHANDLE',
         'CFLAGS += -DLOADER_GKUT2_PCRHANDLE=${LOADER_GKUT2_PCRHANDLE}',
@@ -293,6 +296,19 @@ def patch_sys_conf_options(args):
         f.write('\n'.join(lines))
 
 
+def patch_stand_geliboot(args):
+    """Friendlier recovery prompt (the banner in gkut2fido2.c explains context)."""
+    fname = os.path.join(args.target_dir, 'stand', 'libsa', 'geli', 'geliboot.c')
+    with open(fname) as f:
+        s = f.read()
+    old = 'printf("GELI Passphrase for %s ", gdev->name);'
+    if old not in s:
+        raise RuntimeError('Could not find the GELI passphrase prompt in geliboot.c')
+    s = s.replace(old, 'printf("Enter passphrase for %s: ", gdev->name);')
+    with open(fname, 'w') as f:
+        f.write(s)
+
+
 def main():
     parser = create_parser()
     args = parser.parse_args()
@@ -305,6 +321,7 @@ def main():
     patch_stand_efi_main(args)
     patch_stand_main(args)
     patch_stand_interp(args)
+    patch_stand_geliboot(args)
 
     shutil.copytree('sys', os.path.join(args.target_dir, 'sys'), dirs_exist_ok=True)
     patch_src_opts_mk(args)

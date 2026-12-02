@@ -11,7 +11,19 @@ REPO=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/..")
 STATE="$REPO/.qemu/secure-boot-tpm2"
 S="$STATE/$VM"
 
-# 1. Graceful QEMU quit via QMP (avoids corrupting the msdosfs ESP).
+# 1. Graceful guest shutdown, then QEMU quit. A hard quit alone can leave the
+#    msdosfs ESP with a truncated bootx64.efi (the guest never synced), which
+#    makes OVMF report "Boot0002 ... Not Found" on the next boot.
+case "$VM" in
+    sbe-build) PORT=${SBE_BUILD_SSH_PORT:-2232} ;;
+    *)         PORT=${SBE_TEST_SSH_PORT:-2233} ;;
+esac
+ssh -i "$STATE/id_ed25519" -p "$PORT" -o StrictHostKeyChecking=no \
+    -o ConnectTimeout=5 "sbe@127.0.0.1" 'sudo shutdown -p now' 2>/dev/null || true
+for _ in $(seq 1 30); do
+    [[ -f "$S/qemu.pid" ]] && kill -0 "$(cat "$S/qemu.pid")" 2>/dev/null || break
+    sleep 1
+done
 if [[ -S "$S/qmp.sock" ]]; then
     python3 - "$S/qmp.sock" <<'EOF'
 import socket, json, sys, time

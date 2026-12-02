@@ -21,6 +21,10 @@ def create_parser():
     parser.add_argument('--no-geli', action='store_true')
     parser.add_argument('--geli-key-nbits', type=int, default=512)
     parser.add_argument('--keyno', type=int, nargs='+', default=[0])
+    parser.add_argument('--fido2', action='store_true',
+        help='also provision a FIDO2 security key as a second unlock factor')
+    parser.add_argument('--fido2-provision-bin', type=str, default='gkut2-fido2-provision')
+    parser.add_argument('--fido2-device', type=str, default='/dev/uhid0')
     return parser
 
 
@@ -146,9 +150,14 @@ def main():
             '-o', os.path.join(args.efi_target_dir, 'geli_key.enc'),
             os.path.join(d, '.newkey') ])
 
-        with open(os.path.join(d, '.newkey'), 'ab') as f:
-            f.seek(0)
-            f.write(b'\x00' * len(newkey))
+        # FIDO2 factor wraps the same plaintext GELI key; must run before the
+        # key file is wiped below.
+        if args.fido2:
+            print('Provisioning FIDO2 security key factor...')
+            subprocess.check_call([ args.fido2_provision_bin,
+                '-k', os.path.join(d, '.newkey'),
+                '-d', args.fido2_device,
+                '-g', args.efi_target_dir ])
 
         if not args.no_geli:
             print('Modifying GELI passphrase...')
@@ -158,6 +167,13 @@ def main():
                     '-P',
                     '-K', os.path.join(d, '.newkey'),
                     geom ])
+
+        # Wipe the plaintext key only after geli has read it: geli hashes the
+        # whole key file, so appending zeros (open mode 'ab') would change the
+        # derived User Key and the loader could never unlock the volume.
+        with open(os.path.join(d, '.newkey'), 'r+b') as f:
+            f.write(b'\x00' * len(newkey))
+            f.truncate()
 
     print('Success!')
 

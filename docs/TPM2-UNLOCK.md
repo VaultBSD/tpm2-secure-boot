@@ -42,10 +42,11 @@ dmesg | grep GKUT2
 # want: "GKUT2 rootfs marker found and matching - we are done."
 ```
 
-> A *non-root* data volume may not auto-attach at boot (kernel keybuf intake is
-> module-load-order dependent). The marker chain passing proves the key was
-> released; attach manually to use the volume. For automatic **boot-time**
-> unlock, encrypt the **root** (Case C).
+> A *non-root* data volume only auto-attaches at boot if it has the GELI **BOOT
+> flag** (`geli init -b`, or `geli configure -b /dev/…`) and `geom_eli_load="YES"`
+> is in `/boot/loader.conf` — `g_eli_taste()` skips providers without the flag.
+> The marker chain passing proves the key was released. For automatic
+> **boot-time** unlock of the root, see Case C.
 
 ## Case B — already-encrypted disk (keep your passphrase!)
 
@@ -79,6 +80,34 @@ sudo geli attach -n 0 /dev/ada0p3               # slot 0 = your passphrase
 > `setup_gkut2.py` runs `tpm2_clear`, which wipes the TPM. If the TPM already
 > holds keys you care about, back them up first. The GELI passphrase is untouched
 > by `tpm2_clear` — it lives in the GELI metadata, not the TPM.
+
+## Case B2 — add a FIDO2 security key as a second factor
+
+The same raw key can also be wrapped for a FIDO2 token, so the disk unlocks when
+the TPM2 policy does not match (firmware/loader update) but the token is present.
+Provision it in the same run with `--fido2`:
+
+```sh
+# One-time: build the provisioning helper (needs security/libfido2).
+cc -O2 -Wall -o /usr/local/bin/gkut2-fido2-provision \
+    /path/to/patch/script/gkut2-fido2-provision.c \
+    -I/usr/local/include -L/usr/local/lib -lfido2 -lcrypto
+
+# Attach with your passphrase, then provision TPM2 + FIDO2 into slot 1.
+sudo geli attach /dev/ada0p3
+sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1 --fido2
+#    → "Touch your security key ..." twice, then "Success!"
+```
+
+Boot-time factor order (all in the loader, no kernel changes):
+
+1. **TPM2** — unattended, when the PCR policy matches.
+2. **FIDO2** — when TPM2 does not release a key and a token is present; the
+   loader prints `FIDO2: touch your security key to unlock...`.
+3. **Recovery passphrase** — when neither works, the loader prints a short
+   banner and the normal GELI prompt follows (slot 0 in the examples above).
+
+Details, blob format and the QEMU test recipe: `docs/FIDO2-DESIGN.md`.
 
 ## Case C — encrypted root (automatic boot-time unlock)
 

@@ -9,7 +9,8 @@ the documented commands. This is the evidence behind the README status table.
 - Guest: FreeBSD 15.1-RELEASE amd64, fresh install, `releng/15.1` source.
 - Firmware: OVMF (plain and `secboot`), virtual TPM2 via `swtpm` 0.11 + QEMU
   `tpm-tis`. (Real-hardware specifics are called out in `INSTALL.md` §0.)
-- Host: Linux + KVM, QEMU 11, `sbsigntools`, `virt-firmware` (via `uvx`).
+- Host: Linux + KVM, QEMU 11.1.4 (built with `--enable-canokey` for the FIDO2
+  tests), `sbsigntools`, `virt-firmware` (via `uvx`).
 
 ## Proven steps and results
 
@@ -30,6 +31,10 @@ the documented commands. This is the evidence behind the README status table.
 | **Secure Boot enforcement** | `SBE_SECURE_BOOT=1` | signed loader boots; **unsigned refused**: `BdsDxe … Access Denied -- rejected probably by Secure Boot` |
 | PCR7 binds Secure Boot | enroll keys → reboot | `Tpm2EncryptDecrypt … 99d` (POLICY_FAIL) until re-provisioned under the enrolled state |
 | Consecutive boots | 2× reboot under Secure Boot | marker chain passes both times |
+| **FIDO2 provisioning** | `gkut2-fido2-provision` (libfido2, resident credential + `largeBlobKey`) | 70-byte credential, 5 ESP blobs under `gkut2/fido2/` |
+| **FIDO2 unlocks GELI** | `setup_gkut2.py --geom vtbd1 --keyno 1 --fido2`, hide `geli_key.enc`, reboot | `FIDO2: key released`; `vtbd1.eli` ACTIVE, `UsedKey: 1`, no passphrase |
+| **TPM2 unlocks GELI (same key)** | restore `geli_key.enc`, reboot | marker matched; `vtbd1.eli` ACTIVE, `UsedKey: 1`, no FIDO2 prompt |
+| **Recovery fallback** | hide TPM2 **and** FIDO2 blobs, reboot | friendly banner + `Enter passphrase for vtbd1:`; recovery passphrase → `UsedKey: 0` |
 
 ## Issues found by the clean test (and fixed in the docs)
 
@@ -46,15 +51,36 @@ the documented commands. This is the evidence behind the README status table.
    "provision after the final loader/firmware/Secure-Boot state is settled".
 6. `setup_gkut2.py` is one-shot per TPM (`tpm2_clear` with no auth) →
    re-provisioning requires clearing the TPM first; documented.
+7. `setup_gkut2.py` wiped the key file with append-mode `open(..., 'ab')`
+   **before** `geli setkey`. Append ignores `seek(0)`, so the file grew to
+   128 bytes and `geli` (which hashes the whole key file) installed a User Key
+   the loader could never reproduce → the GELI volume never auto-attached.
+   Fixed: wipe after `setkey`, with truncate.
+8. canokey-qemu's `USBD_ConfigurationDescriptor()` reported a length including
+   the disabled keyboard interface (159 vs the real 127). OVMF rejected the
+   descriptor and never configured the HID endpoints → `lab/build-qemu.sh`
+   patches it to report the real `wTotalLength`.
+9. OVMF's UHCI driver hardcodes IN for synchronous interrupt transfers, so
+   CTAPHID OUT reports are impossible on `-usb`/UHCI → the lab wires the key to
+   `qemu-xhci` (`SBE_FIDO2_KEY=1`).
+10. A hard QEMU quit (`qmp quit`) without a guest shutdown left the msdosfs ESP
+    with a **0-byte `bootx64.efi`** → `lab/factory-reset.sh` now shuts the guest
+    down over SSH first.
+11. Non-root GELI volumes need the **BOOT flag** and `geom_eli_load="YES"` to
+    auto-attach at boot; without them `g_eli_taste()` returns early and the
+    key-release looks like a failure → documented in `TPM2-UNLOCK.md`.
 
 ## Not yet proven here
 
 - **Physical hardware** (no device access): the CRB/TIS driver limit is verified
   from the 15.1 source; your firmware's TPM interface and Secure Boot
   key-enrollment flexibility must be confirmed on-device (`INSTALL.md` §0).
-- **GELI root** boot-device auto-unlock on a installed encrypted root: the
-  key-release, derivation, and marker chain are proven; deploying an encrypted
-  root and confirming the loader unlocks it at boot is the remaining deployment
-  step (`TPM2-UNLOCK.md` Case C, `INSTALLER-INTEGRATION.md`).
+- **GELI root** boot-device auto-unlock on an installed encrypted root: the
+  key-release, derivation, marker chain and **non-root GELI auto-attach**
+  (TPM2, FIDO2 and recovery passphrase) are proven; deploying an encrypted root
+  and confirming the loader unlocks it at boot is the remaining deployment step
+  (`TPM2-UNLOCK.md` Case C, `INSTALLER-INTEGRATION.md`).
+- **Physical FIDO2 token**: proven with the emulated CanoKey (auto-touch build).
+  A real key adds touch/PIN timing; the loader waits up to 30 s for presence.
 - **Full custom installer media** build: the `bsdinstall` hook mechanism is
   verified from source; the end-to-end custom-media recipe is a design guide.
