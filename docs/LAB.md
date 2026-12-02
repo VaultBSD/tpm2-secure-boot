@@ -17,6 +17,19 @@ results in the README were verified. You need a Linux host with KVM, QEMU
   `LD_LIBRARY_PATH` to its libtpms). The scripts auto-detect a bundled
   `tools/swtpm/bin/swtpm` + `tools/tpmenv/lib` if present, else fall back to
   `$PATH`.
+- **QEMU with `canokey` (for FIDO2 testing).** Distro QEMU is usually built
+  without `--enable-canokey`. Build a QEMU with all project features (KVM, TPM
+  emulator, canokey/FIDO2, egl-headless, VNC, libusb, slirp) in one command:
+
+  ```sh
+  ./build-qemu.sh                       # installs to /usr/local (uses sudo)
+  # or to a user prefix, no sudo:
+  SKIP_DEPS=1 PREFIX="$HOME/.local" ./build-qemu.sh
+  export PATH="$HOME/.local/bin:$PATH"  # shadow the distro QEMU
+  ```
+
+  It builds `libcanokey-qemu` first, then QEMU against it. Check support with
+  `qemu-system-x86_64 -device canokey,help`. See `docs/FIDO2-DESIGN.md` §10.
 
 ## Setup
 
