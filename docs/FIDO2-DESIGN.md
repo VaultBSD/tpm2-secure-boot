@@ -154,3 +154,40 @@ This factor is independent of the TPM2 Secure Boot work and can be built after
 it. The shared-key + factor-agnostic-kernel design means adding FIDO2 later does
 not disturb the proven TPM2 path. Do the TPM2 gates first (auto-unlock + Secure
 Boot enforcement + GELI root), then implement §5–§6.
+
+## 10. Testing — no physical key required
+
+You do **not** need a physical FIDO2 key to develop/test this in a VM. QEMU
+(mainline, incl. QEMU 11) emulates a FIDO2 authenticator with the **HMAC-secret**
+extension via the `canokey` device — the exact extension §3 uses.
+
+- **Emulated key (recommended for development):** build
+  [`canokey-qemu`](https://github.com/canokeys/canokey-qemu) (`libcanokey-qemu`)
+  and QEMU with `--enable-canokey`, then:
+
+  ```sh
+  qemu-system-x86_64 -usb -device canokey,file=$HOME/.canokey-file ...
+  ```
+
+  The guest sees a real USB FIDO2 device (`20a0:42d4` CanoKey). It supports
+  Ed25519 + HMAC-secret, discoverable credentials, PIN/UV. Debugging aids:
+  `-DQEMU_DEBUG_OUTPUT=ON` (inside-the-key trace), `--trace "canokey_*"`, and
+  `pcap=key.pcap` (capture guest↔key USB packets) — ideal for bringing up the
+  loader's CTAP2/HID stack (§5). Limitation: one CanoKey per QEMU instance.
+  Docs: <https://www.qemu.org/docs/master/system/devices/canokey.html>.
+  (QEMU's `usb-u2f` device is CTAP1/U2F only — no HMAC-secret — so use `canokey`.)
+
+- **Physical key + USB passthrough (most realistic):** pass a real key through
+  with `-device usb-host,vendorid=…,productid=…` (or `hostbus`/`hostaddr`).
+  Exercises real touch/PIN behavior.
+
+- **Crypto-only, no USB at all:** the `hmac-secret` derivation and key
+  wrap/unwrap (§3) can be tested in userspace with a software authenticator
+  (e.g. `python-fido2`), since `hmac-secret` is deterministic per
+  `(credential, salt2)`. This validates provisioning + the wrap scheme without
+  any USB or boot — but does **not** exercise the loader's USB/CTAP2 stack.
+
+> Note: the distro QEMU may not be built with `--enable-canokey`; you may need to
+> build QEMU (or use the `canokeys/qemu` fork) with `libcanokey-qemu`. And recall
+> there is **no FIDO2 loader code yet** — this section describes how to test once
+> §5–§6 are implemented.
