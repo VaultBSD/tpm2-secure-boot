@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint & Port Structure
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Python scripts and patch metadata
+        run: |
+          python3 -m py_compile tools/make-secure-vars.py patch/apply_patch.py patch/script/setup_gkut2.py patch/script/update_vm_image.py
+          test -f port/security/tpm2-secure-boot/Makefile
+          test -f port/security/tpm2-secure-boot/pkg-descr
+          test -f port/security/tpm2-secure-boot/files/pkg-message.in
+
+  freebsd-port-qa:
+    name: FreeBSD 15.1 Port QA & Package
+    needs: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build, lint, and stage-qa package on FreeBSD 15.1 VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          usesh: true
+          mem: 4096
+          cpu: 4
+          prepare: |
+            pkg install -y git portlint python3
+            if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
+              rm -rf /usr/ports
+              git clone --depth=1 --filter=blob:none --sparse                 https://git.FreeBSD.org/ports.git /usr/ports
+              git -C /usr/ports sparse-checkout set --no-cone                 /Mk /Templates /Keywords /GIDs /UIDs
+            fi
+          run: |
+            set -eu
+            REPO_DIR=$(pwd)
+            git config --global --add safe.directory "$REPO_DIR"
+            git config --global --add safe.directory /usr/ports
+
+            rm -rf /usr/ports/security/tpm2-secure-boot
+            mkdir -p /usr/ports/security/tpm2-secure-boot /usr/ports/distfiles /usr/ports/packages
+            cp -R port/security/tpm2-secure-boot/* /usr/ports/security/tpm2-secure-boot/
+            git -C /usr/ports add --sparse security/tpm2-secure-boot
+            DEVELOPER=yes portlint -AC /usr/ports/security/tpm2-secure-boot
+
+            cd /usr/ports/security/tpm2-secure-boot
+            DISTFILE=$(make -V DISTFILES | cut -d: -f1)
+            WRKDIR_BASE=$(make -V WRKSRC:T)
+            git -C "$REPO_DIR" archive --format=tar.gz               --prefix="${WRKDIR_BASE}/"               -o "/usr/ports/distfiles/${DISTFILE}" HEAD
+
+            make NO_CHECKSUM=yes DEVELOPER=yes BATCH=yes clean stage check-plist stage-qa package
+            PKG_FILE=$(find /usr/ports/security/tpm2-secure-boot/work /usr/ports/packages -name "tpm2-secure-boot-*.pkg" 2>/dev/null | head -n 1)
+            test -n "$PKG_FILE" && test -f "$PKG_FILE"
+            pkg add -f "$PKG_FILE"
+            test -x /usr/local/bin/tpm2-make-secure-vars
+            /usr/local/bin/tpm2-make-secure-vars --help >/dev/null
+            test -f /usr/local/share/tpm2-secure-boot/patch/apply_patch.py
+            pkg delete -y tpm2-secure-boot
