@@ -9,6 +9,11 @@ locked if the boot path is tampered with.
 Built on the **GKUT2** patch (*GELI Key Using TPM2*) by sadaszewski, ported to
 FreeBSD 15.x and verified end-to-end on FreeBSD 15.1.
 
+> **New to FreeBSD?** Start with the illustrated, step-by-step
+> [**Tutorial**](docs/TUTORIAL.md): install FreeBSD on an encrypted disk, then
+> add TPM2 auto-unlock, a FIDO2 security key, and a passphrase recovery path —
+> with screenshots of every screen you will see.
+
 ```
 UEFI firmware (measures boot into TPM PCRs)
   └─ signed FreeBSD loader.efi  ── releases GELI key from TPM2 if PCR policy matches
@@ -40,6 +45,7 @@ UEFI firmware (measures boot into TPM PCRs)
 
 | Guide | What it covers |
 |---|---|
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | **Illustrated beginner tutorial**: encrypted install + TPM2 + FIDO2 + recovery, with screenshots |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install on a real FreeBSD 15.1 device, step by step (beginner friendly) |
 | [docs/SECURE-BOOT-KEYS.md](docs/SECURE-BOOT-KEYS.md) | Generate Secure Boot keys, sign the loader, enroll PK/KEK/db |
 | [docs/TPM2-UNLOCK.md](docs/TPM2-UNLOCK.md) | Configure TPM2 unlock — fresh **and already-encrypted** disks, recovery |
