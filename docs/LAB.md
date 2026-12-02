@@ -58,7 +58,9 @@ before the first serial byte.
 
 ## Reproduce the full flow
 
-1. Build kernel + loader in `sbe-build` (see `docs/INSTALL.md` §2–3).
+1. Build kernel + loader in `sbe-build` (see `docs/INSTALL.md` §2–3). **For OVMF,
+   build the loader with `LOADER_GKUT2_IGNORE_MORC_ERROR=yes` in `/etc/src.conf`**
+   (OVMF lacks the MORC variable; see `docs/INSTALL.md` §3).
 2. Install them in `sbe-test`, provision a GELI volume on the scratch disk
    (`docs/TPM2-UNLOCK.md`), reboot, verify the marker chain.
 3. Enroll Secure Boot keys: `tools/make-secure-vars.py --self-check`, then

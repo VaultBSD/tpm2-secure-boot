@@ -14,6 +14,11 @@ Prerequisites: the patched kernel + loader are installed and booting
 > that key on the GELI provider. At boot the loader asks the TPM to release the
 > key (only if the measured boot state matches) and unlocks GELI with it.
 
+> **Order matters:** PCR4 is the hash of the loader image. **Install the final
+> loader (and settle firmware / Secure Boot) BEFORE provisioning.** If you change
+> the loader or firmware afterwards, the policy no longer matches and you must
+> re-provision (see "Re-provisioning" below).
+
 ## Case A — new GELI volume (e.g. a spare disk / test volume)
 
 ```sh

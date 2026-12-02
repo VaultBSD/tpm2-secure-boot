@@ -92,21 +92,51 @@ echo 'device tpm' | sudo tee -a /usr/src/sys/amd64/conf/GENERIC
 
 ## 3. Build the kernel and loader
 
+Building anything from the FreeBSD source tree first needs the build tools,
+headers, and libraries. On a fresh system that means a one-time `buildworld`
+(~30–60 minutes depending on your CPU). This is normal FreeBSD source-build
+practice, not specific to this project.
+
 ```sh
-# Kernel (a few minutes):
 cd /usr/src
-sudo bmake kernel KERNCONF=GENERIC -j$(sysctl -n hw.ncpu)
+
+# One-time: build the toolchain, headers and libraries (long, but only once):
+sudo bmake buildworld -j$(sysctl -n hw.ncpu)
+
+# Kernel (a few minutes). Use buildkernel — `bmake kernel` also tries to
+# install and trips the PkgBase safety check:
+sudo bmake buildkernel KERNCONF=GENERIC -j$(sysctl -n hw.ncpu)
 
 # EFI loader:
 cd /usr/src/stand/efi/loader
 sudo bmake
 ```
 
-Check the build succeeded (no errors) and the loader contains the GKUT2 code:
+> **Short on time / disk?** Build on another FreeBSD 15.1 machine (or a VM — see
+> `LAB.md`) and copy the resulting `kernel` and `loader.efi` to this device,
+> then do §4. The artifacts are specific to the source version, so build from
+> the same `releng/15.1` checkout.
+
+> **VM / OVMF note (MORC):** the loader asks the firmware to overwrite memory on
+> reboot (a TPM security feature). Real firmware implements the
+> `MemoryOverwriteRequestControl` variable; **OVMF without SMM does not**, and the
+> loader will abort early with a `gkut2_request_memory_overwrite ... 0x8000...0E`
+> error. If you are building for OVMF/QEMU, tolerate the missing variable by
+> adding this to `/etc/src.conf` **before** building the loader, then rebuild it:
+>
+> ```sh
+> echo 'LOADER_GKUT2_IGNORE_MORC_ERROR=yes' | sudo tee -a /etc/src.conf
+> cd /usr/src/stand/efi/loader && sudo bmake clean && sudo bmake
+> ```
+>
+> On real hardware this is normally unnecessary (MORC is present).
+
+Check the build succeeded (no errors) and the loader contains the GKUT2 code.
+The default build produces `loader_lua.efi` (the standard FreeBSD lua loader):
 
 ```sh
-strings /usr/obj/usr/src/amd64.amd64/stand/efi/loader/loader.efi | grep -c gkut2
-# a number > 0 means the GKUT2 code is linked in
+strings /usr/obj/usr/src/amd64.amd64/stand/efi/loader/loader_lua.efi | grep -c gkut2
+# a number > 0 (e.g. 51) means the GKUT2 code is linked in
 ```
 
 > If your firmware boots a different loader flavor (check `efibootmgr -v`), build
@@ -129,7 +159,7 @@ sudo install -m 0755 /boot/gkut2/kernel /boot/kernel/kernel
 # Back up BOTH loader copies, then install the patched loader:
 sudo cp /boot/loader.efi /boot/loader.efi.bak
 sudo cp /boot/efi/EFI/BOOT/bootx64.efi /boot/efi/EFI/BOOT/bootx64.efi.bak
-L=/usr/obj/usr/src/amd64.amd64/stand/efi/loader/loader.efi
+L=/usr/obj/usr/src/amd64.amd64/stand/efi/loader/loader_lua.efi
 sudo install -m 0755 "$L" /boot/loader.efi
 sudo install -m 0755 "$L" /boot/efi/EFI/BOOT/bootx64.efi
 
@@ -185,5 +215,8 @@ No TPM wipe is needed to roll back the kernel/loader.
 | `apply_patch.py` refuses to run | already applied (marker exists); it is one-shot |
 | Build errors in `gkut2cpm.c` | use this repo's `patch/` (it has the 15.x fixes), not upstream |
 | `GKUT2 ... was not used - OK` after provisioning | PCR policy mismatch — re-provision on the current boot path (`TPM2-UNLOCK.md`) |
+| Loader aborts: `gkut2_request_memory_overwrite ... 0x8000...0E` | OVMF lacks MORC — set `LOADER_GKUT2_IGNORE_MORC_ERROR=yes` and rebuild the loader (§3) |
+| `Tpm2EncryptDecrypt ... 99d` (policy fail) | loader/firmware changed after provisioning (PCR4/PCR7) — re-provision |
+| `setup_gkut2.py` fails at `tpm2_clear` (exit 3) | TPM already provisioned — clear it first (one-shot per TPM, see `TPM2-UNLOCK.md`) |
 | Boot drops to single-user, ESP inconsistency | abrupt power loss corrupted the ESP; `fsck_msdosfs -y /dev/gpt/efiboot0` |
 | Disk won't unlock after firmware update | PCR changed — re-provision; use your recovery passphrase meanwhile |

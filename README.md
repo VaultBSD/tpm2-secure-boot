@@ -45,6 +45,7 @@ UEFI firmware (measures boot into TPM PCRs)
 | [docs/INSTALLER-INTEGRATION.md](docs/INSTALLER-INTEGRATION.md) | Wire this into `bsdinstall` so it is configured during installation |
 | [docs/FIDO2-DESIGN.md](docs/FIDO2-DESIGN.md) | Design for a future FIDO2 unlock factor (no kernel changes) |
 | [docs/LAB.md](docs/LAB.md) | Reproduce everything in QEMU with a virtual TPM (no hardware needed) |
+| [docs/VERIFICATION.md](docs/VERIFICATION.md) | Exactly what was run on a clean FreeBSD 15.1 system, and the results |
 
 ## Quick start (already-encrypted disk, post-install)
 

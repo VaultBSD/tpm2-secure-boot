@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Enroll UEFI Secure Boot keys (PK=KEK=db) into a COPY of an OVMF VARS flash.
 
-Thin wrapper over virt-firmware (run via uvx). The deployed gkout2 v4 loader is
-signed with artifacts-sbe/s.pem, so that is the cert to enroll. OVMF VARS is an
-EDK2 authenticated-variable store; virt-firmware handles the binary format.
+Thin wrapper over virt-firmware (run via uvx). Pass the certificate that signs
+your loader (see docs/SECURE-BOOT-KEYS.md). OVMF VARS is an EDK2
+authenticated-variable store; virt-firmware handles the binary format.
 
 Usage:
   make-secure-vars.py INPUT_VARS CERT_PEM OUTPUT_VARS
