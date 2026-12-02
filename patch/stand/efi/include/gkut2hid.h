@@ -6,8 +6,9 @@
 
 #define GKUT2_HID_REPORT_SIZE 64
 #define GKUT2_HID_BROADCAST_CID 0xFFFFFFFF
-#define CTAP_CMD_INIT  0x86
-#define CTAP_CMD_CBOR  0x90
+#define GKUT2_MAX_HID 8
+#define CTAP_CMD_INIT   0x86
+#define CTAP_CMD_CBOR   0x90
 #define CTAP_CMD_CANCEL 0xBE
 
 typedef struct {
@@ -18,7 +19,9 @@ typedef struct {
     int present;
 } GKUT2_HID;
 
-/* Find a FIDO HID device (usage page 0xF1D0). Returns EFI_SUCCESS if found. */
+/* Find all FIDO HID devices (usage page 0xF1D0). Returns number found. */
+UINTN gkut2_hid_find_all(GKUT2_HID *hids, UINTN max_hids);
+/* Find the first FIDO HID device (usage page 0xF1D0). Returns EFI_SUCCESS if found. */
 EFI_STATUS gkut2_hid_find(GKUT2_HID *hid);
 /* Allocate a channel (INIT). */
 EFI_STATUS gkut2_hid_init(GKUT2_HID *hid);

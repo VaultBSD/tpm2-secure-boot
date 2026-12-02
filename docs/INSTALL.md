@@ -47,12 +47,13 @@ this; if yours does not, provisioning on 15.1 needs CRB driver support added.)
 ## 1. Install the tools
 
 ```sh
-sudo pkg install -y git python3 tpm2-tools
+sudo pkg install -y git python3 tpm2-tools libfido2
 ```
 
 - `git` fetches the FreeBSD source.
 - `python3` runs the patch and provisioning scripts.
 - `tpm2-tools` talks to the TPM during provisioning.
+- `libfido2` builds the optional FIDO2 provisioning helper (`gkut2-fido2-provision`).
 
 (If you will also do Secure Boot, add `sbsigntools` — see `SECURE-BOOT-KEYS.md`.)
 
@@ -140,8 +141,9 @@ strings /usr/obj/usr/src/amd64.amd64/stand/efi/loader/loader_lua.efi | grep -c g
 ```
 
 > If your firmware boots a different loader flavor (check `efibootmgr -v`), build
-> all variants with `cd /usr/src/stand && sudo bmake` and use the matching
-> `loader_*.efi`.
+> all 4 EFI variants (`loader_lua.efi`, `loader_4th.efi`, `loader_simp.efi`,
+> `loader_ia32.efi`) with `cd /usr/src/stand/efi && sudo bmake -j$(sysctl -n hw.ncpu)`
+> and install the matching `loader_*.efi`.
 
 ---
 

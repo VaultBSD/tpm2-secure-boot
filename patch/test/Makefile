@@ -1,5 +1,5 @@
 ALL=test_encrypt_decrypt test_context_load test_simplefs \
-    test_ext_public test_early test_flow test_util
+    test_ext_public test_early test_flow test_util test_crypto_cbor
 
 CFLAGS+=-I../stand/efi/include -I../stand/efi/loader -I. -ggdb
 
@@ -151,3 +151,17 @@ test_util: test_util.c \
 
 test_context_load: test_context_load.c
 	gcc $(CFLAGS) test_context_load.c -o test_context_load
+
+test_crypto_cbor: test_crypto_cbor.c \
+	../stand/efi/loader/gkut2cbor.c \
+	../stand/efi/loader/gkut2crypto.c \
+	../stand/efi/loader/gkut2parse.c
+	cc -Wall -Wextra -Werror -Ihost_include $(CFLAGS) \
+		test_crypto_cbor.c \
+		../stand/efi/loader/gkut2cbor.c \
+		../stand/efi/loader/gkut2crypto.c \
+		../stand/efi/loader/gkut2parse.c \
+		-o test_crypto_cbor -lcrypto
+
+test: test_crypto_cbor
+	./test_crypto_cbor

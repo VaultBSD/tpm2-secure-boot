@@ -5,6 +5,7 @@
 #include "gkut2tcg.h"
 #include "gkut2pcr.h"
 #include "gkut2early.h"
+#include "gkut2crypto.h"
 
 #include <crypto/sha2/sha256.h>
 
@@ -68,15 +69,21 @@ EFI_STATUS gkut2_check_rootfs_marker(GKUT2B_SALT *salt, GKUT2B_GELI_KEY *geli_ke
 	close(fd);
 
 	SHA256_Init(&ctx);
-    SHA256_Update(&ctx, &salt->buffer[0], salt->size);
+	SHA256_Update(&ctx, &salt->buffer[0], salt->size);
 	SHA256_Update(&ctx, &geli_key->buffer[0], geli_key->size);
 	SHA256_Final(digest, &ctx);
 
-	if (strncmp(buf, digest, SHA256_DIGEST_LENGTH) != 0) {
+	if (gkut2_ct_memcmp(buf, digest, SHA256_DIGEST_LENGTH) != 0) {
 		printf("GKUT2 rootfs marker does not match!\n");
+		explicit_bzero(buf, sizeof(buf));
+		explicit_bzero(digest, sizeof(digest));
+		explicit_bzero(&ctx, sizeof(ctx));
 		return EFI_INVALID_PARAMETER;
 	}
 
+	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(digest, sizeof(digest));
+	explicit_bzero(&ctx, sizeof(ctx));
 	printf("GKUT2 rootfs marker found and matching.\n");
 	return EFI_SUCCESS;
 }

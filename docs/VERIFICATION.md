@@ -18,8 +18,9 @@ the documented commands. This is the evidence behind the README status table.
 |---|---|---|
 | Patch applies | `apply_patch.py --target-dir=/usr/src` | marker file created; anchors hold on stable/15, releng/15.1, releng/15.2 (`lab/check_branches.py`) |
 | Build world | `bmake buildworld -j4` | OK (~48 min on 4 vCPU) |
-| Build kernel | `bmake buildkernel KERNCONF=GENERIC` | OK, 0 errors (`device tpm` + `options GKUT2`) |
-| Build loader | `cd stand/efi/loader && bmake` | `loader_lua.efi`, 0 errors, **51 `gkut2` symbols** |
+| Build kernel | `bmake buildkernel KERNCONF=GENERIC` | OK, 0 errors (`device tpm` + `options GKUT2`, hardened `gkut2cpm.c`) |
+| Build loader | `cd stand/efi && bmake -j4` | All 4 EFI loaders (`loader_lua`, `loader_4th`, `loader_simp`, `loader_ia32`) build with 0 errors |
+| Host unit tests | `make -C patch/test test` + `test_tpm_salted` (`swtpm`) | `ALL CRYPTO/CBOR TESTS PASSED`; 2-session `Tpm2EncryptDecryptEx` verified for 0B & 32B `userAuth` |
 | Install | `installkernel INSTKERNNAME=gkut2` + swap kernel + install loader | OK |
 | Patched system boots | reboot | `tpmtis0 … FIFO mode`, `/dev/tpm0`, `GKUT2 … was not used - OK` (graceful, pre-provision) |
 | Provision fresh volume | `geli label/attach` + `setup_gkut2.py --geom=md0` | `Success!`, 7 ESP blobs + marker |
@@ -31,10 +32,11 @@ the documented commands. This is the evidence behind the README status table.
 | **Secure Boot enforcement** | `SBE_SECURE_BOOT=1` | signed loader boots; **unsigned refused**: `BdsDxe … Access Denied -- rejected probably by Secure Boot` |
 | PCR7 binds Secure Boot | enroll keys → reboot | `Tpm2EncryptDecrypt … 99d` (POLICY_FAIL) until re-provisioned under the enrolled state |
 | Consecutive boots | 2× reboot under Secure Boot | marker chain passes both times |
-| **FIDO2 provisioning** | `gkut2-fido2-provision` (libfido2, resident credential + `largeBlobKey`) | 70-byte credential, 5 ESP blobs under `gkut2/fido2/` |
-| **FIDO2 unlocks GELI** | `setup_gkut2.py --geom vtbd1 --keyno 1 --fido2`, hide `geli_key.enc`, reboot | `FIDO2: key released`; `vtbd1.eli` ACTIVE, `UsedKey: 1`, no passphrase |
-| **TPM2 unlocks GELI (same key)** | restore `geli_key.enc`, reboot | marker matched; `vtbd1.eli` ACTIVE, `UsedKey: 1`, no FIDO2 prompt |
-| **Recovery fallback** | hide TPM2 **and** FIDO2 blobs, reboot | friendly banner + `Enter passphrase for vtbd1:`; recovery passphrase → `UsedKey: 0` |
+| **FIDO2 provisioning** | `gkut2-fido2-provision` (`libfido2`, `hmac-secret` default + `largeblob`) | 70-byte credential, blobs under `gkut2/fido2/` (`cred_id`, `rp_id`, `iv2`, `key.enc`, `key.mac`, `scheme`, `kdf`, `salt2`) |
+| **Composite `AND` (`hmac-secret`)** | `setup_gkut2.py --geom vtbd1 --keyno 1 --fido2 --require-both` | Both present: `FIDO2: key released`, marker matched, `UsedKey: 1`; hide TPM2 or FIDO2: composite banner + recovery passphrase → `UsedKey: 0` |
+| **Composite `AND` + `clientPin`** | `fido2-token -S`, `--fido2-pin 1234` (`pinUvAuthProtocol2`) | Prompts `FIDO2 PIN: `, PIN unlock → `FIDO2: key released`, marker matched, `UsedKey: 1` |
+| **`OR` fallback (`largeblob`)** | `setup_gkut2.py --geom vtbd1 --keyno 1 --fido2 --fido2-scheme largeblob` | TPM2 present → unattended `UsedKey: 1`; `geli_key.enc` hidden → FIDO2 `largeBlobKey` unlocks `UsedKey: 1` |
+| **Encrypted root (`sbe-geliroot`)** | `vtbd0p2` (`geli init -b -g`), `--require-both` | Both present: unattended encrypted root boot (`ufs:/dev/vtbd0p2.eli`, `UsedKey: 1`, `kenv` sanitized); no USB `canokey`: composite banner + `Enter passphrase for disk0p2::` → `UsedKey: 0` |
 
 ## Issues found by the clean test (and fixed in the docs)
 
@@ -75,12 +77,8 @@ the documented commands. This is the evidence behind the README status table.
 - **Physical hardware** (no device access): the CRB/TIS driver limit is verified
   from the 15.1 source; your firmware's TPM interface and Secure Boot
   key-enrollment flexibility must be confirmed on-device (`INSTALL.md` §0).
-- **GELI root** boot-device auto-unlock on an installed encrypted root: the
-  key-release, derivation, marker chain and **non-root GELI auto-attach**
-  (TPM2, FIDO2 and recovery passphrase) are proven; deploying an encrypted root
-  and confirming the loader unlocks it at boot is the remaining deployment step
-  (`TPM2-UNLOCK.md` Case C, `INSTALLER-INTEGRATION.md`).
-- **Physical FIDO2 token**: proven with the emulated CanoKey (auto-touch build).
-  A real key adds touch/PIN timing; the loader waits up to 30 s for presence.
+- **Physical FIDO2 token**: proven with the emulated CanoKey (`ENABLE_DUMB_DONGLE`
+  build) including `hmac-secret`, `clientPin` (`pinUvAuthProtocol2`), and
+  `largeBlobKey`; physical tokens add manual touch timing.
 - **Full custom installer media** build: the `bsdinstall` hook mechanism is
   verified from source; the end-to-end custom-media recipe is a design guide.

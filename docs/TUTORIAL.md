@@ -272,24 +272,30 @@ cc -O2 -Wall -o /usr/local/bin/gkut2-fido2-provision \
     -I/usr/local/include -L/usr/local/lib -lfido2 -lcrypto
 ```
 
-Now re-run provisioning with `--fido2`. It wraps the **same** disk key for the
-token as well:
+Now re-run provisioning with `--fido2`. Add `--require-both` if you want
+**mandatory two-factor unlock** (`TPM2 AND FIDO2` — without both factors, boot
+falls straight to your recovery passphrase); omit `--require-both` if you want
+`TPM2 OR FIDO2` fallback:
 
 ```sh
 cd /root/tpm2-secure-boot/patch/script
-python3 setup_gkut2.py --geom ada0p3 --keyno 1 --fido2
+# Mandatory composite (TPM2 AND FIDO2):
+python3 setup_gkut2.py --geom ada0p3 --keyno 1 --fido2 --require-both --save-tpm-auth /root/tpm.auth
+# Or fallback (TPM2 OR FIDO2):
+python3 setup_gkut2.py --geom ada0p3 --keyno 1 --fido2 --save-tpm-auth /root/tpm.auth
 ```
 
 ![Provisioning output including the FIDO2 step](images/13-term-provision.png)
 
+`hmac-secret` (non-resident, with optional `clientPin` prompt at boot) is used
+by default; pass `--fido2-scheme largeblob` for legacy `largeBlobKey` tokens.
 The helper asks you to **touch the key twice** (once to create the credential,
 once to read the secret that locks the key). On a real key the light blinks;
-press the button. Five more files appear under
-`/boot/efi/efi/freebsd/gkut2/fido2/`.
+press the button. Blobs appear under `/boot/efi/efi/freebsd/gkut2/fido2/`.
 
-> Because this re-runs `tpm2_clear`, do §4 and §5 in one session, or plan to
-> clear the TPM between them. The simplest order is: install loader → run
-> `setup_gkut2.py --keyno 1 --fido2` **once** → reboot → done.
+> Because re-provisioning without `--no-clear` re-runs `tpm2_clear`, do §4 and §5
+> in one session or save the owner password with `--save-tpm-auth /root/tpm.auth`
+> and pass `--no-clear --owner-auth-file /root/tpm.auth` on later updates.
 
 ### What boot looks like with the key
 
@@ -360,20 +366,19 @@ As long as you have it, you can always get back in and re-provision.
 
 ---
 
-## 8. What was verified, and what is left to your machine
+## 8. What was verified, and what is left to your hardware
 
 Verified in our QEMU lab (FreeBSD 15.1, OVMF, virtual TPM2, emulated CanoKey),
-with one provisioning and a GELI volume:
+across both scratch GELI volumes (`sbe-clean`) and a full GELI-encrypted rootfs
+(`sbe-geliroot` with `geli init -b -g` + `vtbd0p2.eli`):
 
-- TPM2 present → boots with no passphrase, `UsedKey: 1`.
-- TPM copy hidden → `FIDO2: key released`, boots, `UsedKey: 1`.
-- Both hidden → banner + passphrase prompt, boots, `UsedKey: 0`.
-- Restoring the TPM copy → back to silent boot.
+- Composite `TPM2 + FIDO2` (`--require-both`, `hmac-secret`, ECC P-256 salted TPM2 session) → unlocks only when **both** TPM2 and CanoKey are valid (`UsedKey: 1`, including optional `clientPin`); missing either falls straight to recovery (`UsedKey: 0`).
+- Fallback `OR` mode (`largeblob` / `hmac-secret`) → TPM2 boots unattended (`UsedKey: 1`); TPM copy hidden → `FIDO2: key released` (`UsedKey: 1`).
+- Recovery path → composite/fallback banner + passphrase prompt (`UsedKey: 0`).
 
-The installer screens above are real captures from that lab. The encrypted
-**root** deployment (this tutorial's §1) uses the same mechanism; on your
-hardware confirm it with `dmesg | grep GKUT2` and `geli list` after §4, and keep
-the backups from §3 until you have booted successfully a few times.
+The installer screens above are real captures from the lab. On real hardware,
+confirm with `dmesg | grep GKUT2` and `geli list` after §4, and keep the
+backups from §3 until you have booted successfully a few times.
 
 Deeper references: [`INSTALL.md`](INSTALL.md) (hardware quirks, rollback),
 [`TPM2-UNLOCK.md`](TPM2-UNLOCK.md) (fresh / already-encrypted / root cases),

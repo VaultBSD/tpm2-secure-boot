@@ -1,5 +1,6 @@
 from argparse import ArgumentParser
 import os
+import re
 import shutil
 
 
@@ -42,8 +43,16 @@ def patch_stand_makefile(args):
         'SRCS += gkut2util.c',
         'SRCS += gkut2morc.c',
         'SRCS += gkut2cbor.c',
+        'SRCS += gkut2crypto.c',
         'SRCS += gkut2hid.c',
         'SRCS += gkut2fido2.c',
+        '.PATH: ${SRCTOP}/contrib/bearssl/src/ec',
+        '.PATH: ${SRCTOP}/contrib/bearssl/src/codec',
+        'SRCS += ec_p256_m31.c',
+        'SRCS += ccopy.c',
+        'CFLAGS.ec_p256_m31.c += -I${SRCTOP}/contrib/bearssl/inc -I${SRCTOP}/contrib/bearssl/src',
+        'CFLAGS.ccopy.c += -I${SRCTOP}/contrib/bearssl/inc -I${SRCTOP}/contrib/bearssl/src',
+        'CFLAGS.gkut2crypto.c += -I${SRCTOP}/contrib/bearssl/inc',
         'CFLAGS += -DLOADER_GKUT2',
         '.ifdef LOADER_GKUT2_PCRHANDLE',
         'CFLAGS += -DLOADER_GKUT2_PCRHANDLE=${LOADER_GKUT2_PCRHANDLE}',
@@ -146,9 +155,9 @@ def _preproc_depths(lines):
     for ln in lines:
         depths.append(depth)
         t = ln.strip()
-        if t.startswith('#if') or t.startswith('#ifdef') or t.startswith('#ifndef'):
+        if re.match(r'^#\s*(if|ifdef|ifndef)\b', t):
             depth += 1
-        elif t.startswith('#endif'):
+        elif re.match(r'^#\s*endif\b', t):
             depth -= 1
     return depths
 

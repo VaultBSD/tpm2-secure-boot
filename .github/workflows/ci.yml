@@ -13,11 +13,15 @@ concurrency:
 
 jobs:
   lint:
-    name: Lint, Port Structure & Branch Anchors
+    name: Lint, Unit Tests, Port Structure & Branch Anchors
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Validate Python scripts, port structure, and patch anchors (15.1 / 15.2 / stable/15 / main)
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfido2-dev libssl-dev
+      - name: Validate Python scripts, C helpers, unit tests, port metadata, and branch anchors
         run: |
           python3 -m py_compile \
             tools/make-secure-vars.py \
@@ -25,6 +29,9 @@ jobs:
             patch/script/setup_gkut2.py \
             patch/script/update_vm_image.py \
             lab/check_branches.py
+          cc -O2 -Wall -Wextra -Werror patch/script/gkut2-fido2-provision.c -o /tmp/gkut2-fido2-provision -lfido2 -lcrypto
+          make -C patch/test test
+          make -C patch/test clean
           test -f port/security/tpm2-secure-boot/Makefile
           test -f port/security/tpm2-secure-boot/pkg-descr
           test -f port/security/tpm2-secure-boot/files/pkg-message.in
@@ -40,25 +47,25 @@ jobs:
         include:
           - target: releng/15.1
             slug: releng-15.1
-            abi_re: "FreeBSD:15:\\*"
+            abi_re: "FreeBSD:15:amd64"
             base_repo: ""
             base_fingerprints: ""
             expect_version_re: "^15\\.1-"
           - target: releng/15.2
             slug: releng-15.2
-            abi_re: "FreeBSD:15:\\*"
+            abi_re: "FreeBSD:15:amd64"
             base_repo: base_release_2
             base_fingerprints: /usr/share/keys/pkgbase-15
             expect_version_re: "^15\\.2-(BETA|RC|RELEASE)"
           - target: stable/15
             slug: stable-15
-            abi_re: "FreeBSD:15:\\*"
+            abi_re: "FreeBSD:15:amd64"
             base_repo: base_latest
             base_fingerprints: /usr/share/keys/pkg
             expect_version_re: "^15\\.[0-9]+-STABLE"
           - target: current/16
             slug: current-16
-            abi_re: "FreeBSD:16:\\*"
+            abi_re: "FreeBSD:16:amd64"
             base_repo: base_latest
             base_fingerprints: /usr/share/keys/pkg
             expect_version_re: "^16\\.[0-9]+-CURRENT"
@@ -75,7 +82,7 @@ jobs:
           cpu: 4
           sync: rsync
           cache-after-prepare: true
-          cache-after-prepare-key-suffix: tpm2-${{ matrix.slug }}-v1
+          cache-after-prepare-key-suffix: tpm2-${{ matrix.slug }}-v2
           prepare: |
             set -eu
             export ASSUME_ALWAYS_YES=yes
@@ -137,13 +144,13 @@ jobs:
               pkg-static clean -a -y
             else
               pkg update -q
-              pkg install -y pkg git-lite python3 perl5 p5-libwww
+              pkg install -y pkg git-lite python3 libfido2 perl5 p5-libwww
               if [ ! -f /usr/ports/Mk/bsd.port.mk ] || git -C /usr/ports sparse-checkout list >/dev/null 2>&1; then
                 rm -rf /usr/ports
                 git clone --depth=1 --filter=blob:none --sparse \
                   https://git.FreeBSD.org/ports.git /usr/ports
                 git -C /usr/ports sparse-checkout set --no-cone \
-                  /Mk /Templates /Keywords /GIDs /UIDs /lang/python* /ports-mgmt/portlint
+                  /Mk /Templates /Keywords /GIDs /UIDs /lang/python* /ports-mgmt/portlint /security/libfido2
               fi
               sed '1s|^#!.*|#!/usr/local/bin/perl|' \
                 /usr/ports/ports-mgmt/portlint/src/portlint.pl > /usr/local/bin/portlint
@@ -193,13 +200,13 @@ jobs:
 
             if [ "$MATRIX_TARGET" = "current/16" ]; then
               pkg update -f
-              pkg install -y git-lite python3 perl5 p5-libwww
+              pkg install -y git-lite python3 libfido2 perl5 p5-libwww
               if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
                 rm -rf /usr/ports
                 git clone --depth=1 --filter=blob:none --sparse \
                   https://git.FreeBSD.org/ports.git /usr/ports
                 git -C /usr/ports sparse-checkout set --no-cone \
-                  /Mk /Templates /Keywords /GIDs /UIDs /lang/python* /ports-mgmt/portlint
+                  /Mk /Templates /Keywords /GIDs /UIDs /lang/python* /ports-mgmt/portlint /security/libfido2
               fi
               sed '1s|^#!.*|#!/usr/local/bin/perl|' \
                 /usr/ports/ports-mgmt/portlint/src/portlint.pl > /usr/local/bin/portlint
@@ -233,6 +240,10 @@ jobs:
             pkg check -d tpm2-secure-boot
             test -x /usr/local/bin/tpm2-make-secure-vars
             /usr/local/bin/tpm2-make-secure-vars --help >/dev/null
+            test -x /usr/local/sbin/gkut2-setup
+            /usr/local/sbin/gkut2-setup --help >/dev/null
+            test -x /usr/local/sbin/gkut2-fido2-provision
+            /usr/local/sbin/gkut2-fido2-provision >/dev/null 2>&1 || test "$?" -eq 1
             test -f /usr/local/share/tpm2-secure-boot/patch/apply_patch.py
             python3 /usr/local/share/tpm2-secure-boot/patch/apply_patch.py --help >/dev/null
             pkg delete -y tpm2-secure-boot

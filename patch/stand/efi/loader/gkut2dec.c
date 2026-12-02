@@ -14,8 +14,11 @@
 
 #include <IndustryStandard/Tpm20.h>
 #include <Protocol/Tcg2Protocol.h>
+#include <crypto/sha2/sha256.h>
 
 #include "gkut2tcg.h"
+#include "gkut2crypto.h"
+#include "gkut2dec.h"
 
 #pragma pack(1)
 
@@ -23,7 +26,7 @@ typedef struct {
     TPM2_COMMAND_HEADER   Header;
     TPMI_DH_OBJECT        KeyHandle;
     UINT32                AuthSessionSize;
-    TPMS_AUTH_COMMAND     AuthSession;
+    TPMS_AUTH_COMMAND     AuthSession[2];
     TPM2B_MAX_BUFFER      InData;
     TPMI_YES_NO           Decrypt;
     TPMI_ALG_SYM_MODE     Mode;
@@ -35,7 +38,7 @@ typedef struct {
     UINT32                AuthSessionSize;
     TPM2B_MAX_BUFFER      OutData;
     TPM2B_IV              IvOut;
-    TPMS_AUTH_RESPONSE    AuthSession;
+    TPMS_AUTH_RESPONSE    AuthSession[2];
 } TPM2_ENCRYPT_DECRYPT_RESPONSE;
 
 typedef struct {
@@ -93,71 +96,140 @@ typedef struct {
 typedef struct {
     TPM2_RESPONSE_HEADER    Header;
     TPM_HANDLE              ObjectHandle;
+    UINT32                  ParameterSize;
     TPM2B_NAME              Name;
+    TPMS_AUTH_RESPONSE      AuthSession;
 } TPM2_LOAD_RESPONSE;
 
 #pragma pack()
 
 
-EFI_STATUS Tpm2EncryptDecrypt(
+EFI_STATUS Tpm2EncryptDecryptEx(
     TPMI_DH_OBJECT        KeyHandle,
     TPMS_AUTH_COMMAND     *AuthSession,
+    TPMS_AUTH_COMMAND     *EncSession,
     TPMI_YES_NO           Decrypt,
     TPMI_ALG_SYM_MODE     Mode,
     TPM2B_IV              *IvIn,
     TPM2B_MAX_BUFFER      *InData,
     TPM2B_MAX_BUFFER      *OutData,
-    TPM2B_IV              *OutIv) {
+    TPM2B_IV              *OutIv,
+    const UINT8           *SessionKey,
+    UINTN                 SessionKeyLen,
+    const TPM2B_NAME      *KeyName,
+    const TPM2B_NONCE     *NonceTPMIn) {
 
     EFI_STATUS Status;
     TPM2_ENCRYPT_DECRYPT_COMMAND    SendBuffer;
     TPM2_ENCRYPT_DECRYPT_RESPONSE   RecvBuffer;
+    UINT8  param_buf[sizeof(TPM2B_MAX_BUFFER) + 1 + sizeof(UINT16) + sizeof(TPM2B_IV)];
+    UINT8  cpHash[32];
+    UINT8  hmac_in[32 + sizeof(TPMU_HA) + sizeof(TPMU_HA) + 1];
+    UINT8  cfb[32];
     UINT32 SendBufferSize;
     UINT32 RecvBufferSize;
     UINT8 *Buffer;
+    UINT8 *P;
     TPM_RC ResponseCode;
     UINT32 SessionInfoSize;
+    UINT32 paramLen;
+
+    memset(&SendBuffer, 0, sizeof(SendBuffer));
+    memset(&RecvBuffer, 0, sizeof(RecvBuffer));
+
+    if (InData == NULL || IvIn == NULL || OutData == NULL || OutIv == NULL ||
+        InData->size > sizeof(InData->buffer) || IvIn->size > sizeof(IvIn->buffer)) {
+        return EFI_INVALID_PARAMETER;
+    }
 
     SendBuffer.Header.tag = SwapBytes16(TPM_ST_SESSIONS);
     SendBuffer.Header.commandCode = SwapBytes32(TPM_CC_EncryptDecrypt2); /* 0x164 uses TPMT_IV; this cmd is the TPM2B_IV layout = EncryptDecrypt2 */
 
-    SendBuffer.KeyHandle = SwapBytes32(KeyHandle); 
+    SendBuffer.KeyHandle = SwapBytes32(KeyHandle);
 
-    Buffer = (UINT8*) &SendBuffer.AuthSession;
-    SessionInfoSize = CopyAuthSessionCommand(AuthSession, Buffer);
-    Buffer += SessionInfoSize;
-    SendBuffer.AuthSessionSize = SwapBytes32(SessionInfoSize);
-
-    WriteUnaligned16((UINT16*) Buffer, SwapBytes16(InData->size));
-    Buffer += sizeof(UINT16);
-
-    memcpy(Buffer, &InData->buffer[0], InData->size);
-    Buffer += InData->size;
+    /* Marshal command parameters first so cpHash can cover them when salted. */
+    P = param_buf;
+    WriteUnaligned16((UINT16 *)P, SwapBytes16(InData->size));
+    P += sizeof(UINT16);
+    memcpy(P, &InData->buffer[0], InData->size);
+    P += InData->size;
 
     /* TPM2_CC_EncryptDecrypt2 wire order (tss2 4.1.3):
        inData, isDecrypt, inMode, inIv -- NOT inData, inIv, inMode, isDecrypt */
-    *Buffer = Decrypt;
-    Buffer++;
+    *P = Decrypt;
+    P++;
 
-    WriteUnaligned16((UINT16*) Buffer, SwapBytes16(Mode));
-    Buffer += sizeof(UINT16);
+    WriteUnaligned16((UINT16 *)P, SwapBytes16(Mode));
+    P += sizeof(UINT16);
 
-    WriteUnaligned16((UINT16*) Buffer, SwapBytes16(IvIn->size));
-    Buffer += sizeof(UINT16);
+    WriteUnaligned16((UINT16 *)P, SwapBytes16(IvIn->size));
+    P += sizeof(UINT16);
+    memcpy(P, &IvIn->buffer[0], IvIn->size);
+    P += IvIn->size;
+    paramLen = (UINT32)(P - param_buf);
 
-    memcpy(Buffer, &IvIn->buffer[0], IvIn->size);
-    Buffer += IvIn->size;
+    if (SessionKey != NULL && SessionKeyLen > 0) {
+        TPMS_AUTH_COMMAND *HmacSess = (EncSession != NULL) ? EncSession : AuthSession;
+        SHA256_CTX sha;
+        UINT8 cc_be[4];
+        UINTN hmac_len = 0;
+
+        if (HmacSess == NULL || KeyName == NULL || NonceTPMIn == NULL) {
+            Status = EFI_INVALID_PARAMETER;
+            goto Done;
+        }
+        cc_be[0] = (UINT8)(TPM_CC_EncryptDecrypt2 >> 24);
+        cc_be[1] = (UINT8)(TPM_CC_EncryptDecrypt2 >> 16);
+        cc_be[2] = (UINT8)(TPM_CC_EncryptDecrypt2 >> 8);
+        cc_be[3] = (UINT8)TPM_CC_EncryptDecrypt2;
+
+        SHA256_Init(&sha);
+        SHA256_Update(&sha, cc_be, sizeof(cc_be));
+        SHA256_Update(&sha, KeyName->name, KeyName->size);
+        SHA256_Update(&sha, param_buf, paramLen);
+        SHA256_Final(cpHash, &sha);
+        explicit_bzero(&sha, sizeof(sha));
+
+        memcpy(hmac_in + hmac_len, cpHash, sizeof(cpHash));
+        hmac_len += sizeof(cpHash);
+        memcpy(hmac_in + hmac_len, HmacSess->nonce.buffer, HmacSess->nonce.size);
+        hmac_len += HmacSess->nonce.size;
+        memcpy(hmac_in + hmac_len, NonceTPMIn->buffer, NonceTPMIn->size);
+        hmac_len += NonceTPMIn->size;
+        hmac_in[hmac_len++] = *(UINT8 *)&HmacSess->sessionAttributes;
+
+        gkut2_hmac_sha256(SessionKey, SessionKeyLen, hmac_in, hmac_len,
+                          HmacSess->hmac.buffer);
+        HmacSess->hmac.size = 32;
+    }
+
+    Buffer = (UINT8 *)&SendBuffer.AuthSession[0];
+    SessionInfoSize = CopyAuthSessionCommand(AuthSession, Buffer);
+    Buffer += SessionInfoSize;
+    if (EncSession != NULL) {
+        UINT32 EncInfoSize = CopyAuthSessionCommand(EncSession, Buffer);
+        Buffer += EncInfoSize;
+        SessionInfoSize += EncInfoSize;
+    }
+    SendBuffer.AuthSessionSize = SwapBytes32(SessionInfoSize);
+
+    if ((UINTN)(Buffer - (UINT8 *)&SendBuffer) + paramLen > sizeof(SendBuffer)) {
+        Status = EFI_BUFFER_TOO_SMALL;
+        goto Done;
+    }
+    memcpy(Buffer, param_buf, paramLen);
+    Buffer += paramLen;
 
 	SendBufferSize = (UINT32)(Buffer - (UINT8 *)&SendBuffer);
-	SendBuffer.Header.paramSize = SwapBytes32 (SendBufferSize);
- 
-	RecvBufferSize = sizeof (RecvBuffer);
-	Status = Tpm2SubmitCommand (SendBufferSize, (UINT8 *)&SendBuffer, &RecvBufferSize, (UINT8 *)&RecvBuffer);
-	if (EFI_ERROR (Status)) {
-		goto Done;
-	}	
+	SendBuffer.Header.paramSize = SwapBytes32(SendBufferSize);
 
-	if (RecvBufferSize < sizeof (TPM2_RESPONSE_HEADER)) {
+	RecvBufferSize = sizeof(RecvBuffer);
+	Status = Tpm2SubmitCommand(SendBufferSize, (UINT8 *)&SendBuffer, &RecvBufferSize, (UINT8 *)&RecvBuffer);
+	if (EFI_ERROR(Status)) {
+		goto Done;
+	}
+
+	if (RecvBufferSize < sizeof(TPM2_RESPONSE_HEADER)) {
 		printf("Tpm2EncryptDecrypt - RecvBufferSize Error - %x\n", RecvBufferSize);
 		Status = EFI_DEVICE_ERROR;
 		goto Done;
@@ -169,44 +241,340 @@ EFI_STATUS Tpm2EncryptDecrypt(
         goto Done;
 	}
 
-    /* printf("RecvBufferSize: %d\n", RecvBufferSize);
-    for (int i = 0; i < RecvBufferSize; i++) {
-        printf("%02X ", ((UINT8*) &RecvBuffer)[i]);
+    if (RecvBufferSize < sizeof(TPM2_RESPONSE_HEADER) + sizeof(UINT32)) {
+        printf("Tpm2EncryptDecrypt - missing parameterSize\n");
+        Status = EFI_DEVICE_ERROR;
+        goto Done;
     }
-    printf("\n"); */
 
-    Buffer = (UINT8*) &RecvBuffer.AuthSessionSize;
-    UINT32 sz = SwapBytes32(ReadUnaligned32((UINT32*) Buffer));
+    Buffer = (UINT8 *)&RecvBuffer.AuthSessionSize;
+    UINT32 paramSize = SwapBytes32(ReadUnaligned32((UINT32 *)Buffer));
     Buffer += sizeof(UINT32);
-    // printf("AuthSessionSize: %d\n", sz);
+    UINT8 *respParamStart = Buffer;
+    UINT32 avail = RecvBufferSize - (UINT32)(respParamStart - (UINT8 *)&RecvBuffer);
+    if (paramSize > avail || paramSize < sizeof(UINT16)) {
+        printf("Tpm2EncryptDecrypt - invalid parameterSize %u (avail %u)\n", paramSize, avail);
+        Status = EFI_DEVICE_ERROR;
+        goto Done;
+    }
 
-    OutData->size = SwapBytes16(ReadUnaligned16((UINT16*) Buffer));
+    OutData->size = SwapBytes16(ReadUnaligned16((UINT16 *)Buffer));
     Buffer += sizeof(UINT16);
-    if (OutData->size > MAX_DIGEST_BUFFER) {
+    if (OutData->size > MAX_DIGEST_BUFFER ||
+        (UINT32)(Buffer - respParamStart) + OutData->size > paramSize) {
 		printf("Tpm2EncryptDecrypt - OutData->size error %x\n", OutData->size);
 		Status = EFI_DEVICE_ERROR;
 		goto Done;
     }
     memcpy(&OutData->buffer[0], Buffer, OutData->size);
-    // printf("OutData->size: %d\n", OutData->size);
     Buffer += OutData->size;
 
-    OutIv->size = SwapBytes16(ReadUnaligned16((UINT16*) Buffer));
+    if ((UINT32)(Buffer - respParamStart) + sizeof(UINT16) > paramSize) {
+        printf("Tpm2EncryptDecrypt - missing OutIv size\n");
+        Status = EFI_DEVICE_ERROR;
+        goto Done;
+    }
+    OutIv->size = SwapBytes16(ReadUnaligned16((UINT16 *)Buffer));
     Buffer += sizeof(UINT16);
-    // printf("OutIv->size: %d\n", OutIv->size);
-    if (OutIv->size > MAX_SYM_BLOCK_SIZE) {
+    if (OutIv->size > MAX_SYM_BLOCK_SIZE ||
+        (UINT32)(Buffer - respParamStart) + OutIv->size > paramSize) {
 		printf("Tpm2EncryptDecrypt - OutIv->size error %x\n", OutIv->size);
 		Status = EFI_DEVICE_ERROR;
 		goto Done;
     }
     memcpy(&OutIv->buffer[0], Buffer, OutIv->size);
-    Buffer += OutIv->size;
+
+    TPMS_AUTH_COMMAND *EncSess = (EncSession != NULL) ? EncSession : AuthSession;
+    if (SessionKey != NULL && SessionKeyLen > 0 &&
+        EncSess != NULL && EncSess->sessionAttributes.encrypt) {
+        UINT8 *authResp = respParamStart + paramSize;
+        UINT8 *respEnd = (UINT8 *)&RecvBuffer + RecvBufferSize;
+        if (EncSession != NULL) {
+            /* Skip Session 1 (AuthSession) TPMS_AUTH_RESPONSE. */
+            if (authResp + sizeof(UINT16) > respEnd) {
+                Status = EFI_DEVICE_ERROR;
+                goto Done;
+            }
+            UINT16 n1 = SwapBytes16(ReadUnaligned16((UINT16 *)authResp));
+            authResp += sizeof(UINT16);
+            if (n1 > sizeof(TPMU_HA) || authResp + n1 + 1 + sizeof(UINT16) > respEnd) {
+                Status = EFI_DEVICE_ERROR;
+                goto Done;
+            }
+            authResp += n1 + 1; /* nonce + sessionAttributes */
+            UINT16 h1 = SwapBytes16(ReadUnaligned16((UINT16 *)authResp));
+            authResp += sizeof(UINT16);
+            if (h1 > sizeof(TPMU_HA) || authResp + h1 > respEnd) {
+                Status = EFI_DEVICE_ERROR;
+                goto Done;
+            }
+            authResp += h1;
+        }
+        if (authResp + sizeof(UINT16) > respEnd) {
+            Status = EFI_DEVICE_ERROR;
+            goto Done;
+        }
+        UINT16 nonceTpmLen = SwapBytes16(ReadUnaligned16((UINT16 *)authResp));
+        authResp += sizeof(UINT16);
+        if (nonceTpmLen > sizeof(TPMU_HA) || authResp + nonceTpmLen > respEnd) {
+            Status = EFI_DEVICE_ERROR;
+            goto Done;
+        }
+        gkut2_kdfa_sha256(SessionKey, SessionKeyLen, "CFB",
+                          authResp, nonceTpmLen,
+                          EncSess->nonce.buffer, EncSess->nonce.size,
+                          256, cfb);
+        gkut2_aes128_cfb_decrypt(cfb, cfb + 16, &OutData->buffer[0], OutData->size);
+    }
 
 Done:
-	bzero (&SendBuffer, sizeof(SendBuffer));
-	bzero (&RecvBuffer, sizeof(RecvBuffer));
-  
+	explicit_bzero(&SendBuffer, sizeof(SendBuffer));
+	explicit_bzero(&RecvBuffer, sizeof(RecvBuffer));
+	explicit_bzero(param_buf, sizeof(param_buf));
+	explicit_bzero(cpHash, sizeof(cpHash));
+	explicit_bzero(hmac_in, sizeof(hmac_in));
+	explicit_bzero(cfb, sizeof(cfb));
+
 	return Status;
+}
+
+EFI_STATUS Tpm2EncryptDecrypt(
+    TPMI_DH_OBJECT        KeyHandle,
+    TPMS_AUTH_COMMAND     *AuthSession,
+    TPMI_YES_NO           Decrypt,
+    TPMI_ALG_SYM_MODE     Mode,
+    TPM2B_IV              *IvIn,
+    TPM2B_MAX_BUFFER      *InData,
+    TPM2B_MAX_BUFFER      *OutData,
+    TPM2B_IV              *OutIv) {
+
+    return Tpm2EncryptDecryptEx(KeyHandle, AuthSession, NULL, Decrypt, Mode,
+                                IvIn, InData, OutData, OutIv,
+                                NULL, 0, NULL, NULL);
+}
+
+EFI_STATUS Tpm2FlushContext(TPMI_DH_CONTEXT FlushHandle) {
+    UINT8 SendBuffer[sizeof(TPM2_COMMAND_HEADER) + sizeof(UINT32)];
+    UINT8 RecvBuffer[sizeof(TPM2_RESPONSE_HEADER)];
+    UINT32 RecvBufferSize = sizeof(RecvBuffer);
+    TPM2_COMMAND_HEADER *Hdr = (TPM2_COMMAND_HEADER *)SendBuffer;
+    TPM_RC ResponseCode;
+    EFI_STATUS Status;
+
+    Hdr->tag = SwapBytes16(TPM_ST_NO_SESSIONS);
+    Hdr->paramSize = SwapBytes32(sizeof(SendBuffer));
+    Hdr->commandCode = SwapBytes32(TPM_CC_FlushContext);
+    WriteUnaligned32((UINT32 *)(SendBuffer + sizeof(TPM2_COMMAND_HEADER)),
+                     SwapBytes32(FlushHandle));
+
+    Status = Tpm2SubmitCommand(sizeof(SendBuffer), SendBuffer,
+                               &RecvBufferSize, RecvBuffer);
+    if (EFI_ERROR(Status)) {
+        return Status;
+    }
+    if (RecvBufferSize < sizeof(TPM2_RESPONSE_HEADER)) {
+        return EFI_DEVICE_ERROR;
+    }
+    ResponseCode = SwapBytes32(((TPM2_RESPONSE_HEADER *)RecvBuffer)->responseCode);
+    if (ResponseCode != TPM_RC_SUCCESS) {
+        return EFI_DEVICE_ERROR;
+    }
+    return EFI_SUCCESS;
+}
+
+EFI_STATUS Tpm2GetRandom(UINT16 BytesRequested, UINT8 *Buffer) {
+    UINT8 SendBuffer[sizeof(TPM2_COMMAND_HEADER) + sizeof(UINT16)];
+    UINT8 RecvBuffer[sizeof(TPM2_RESPONSE_HEADER) + sizeof(UINT16) + 64];
+    UINT16 got = 0;
+
+    if (Buffer == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+    if (BytesRequested == 0) {
+        return EFI_SUCCESS;
+    }
+
+    for (int iter = 0; iter < 8 && got < BytesRequested; iter++) {
+        UINT16 want = BytesRequested - got;
+        if (want > 32) {
+            want = 32;
+        }
+        TPM2_COMMAND_HEADER *Hdr = (TPM2_COMMAND_HEADER *)SendBuffer;
+        Hdr->tag = SwapBytes16(TPM_ST_NO_SESSIONS);
+        Hdr->paramSize = SwapBytes32(sizeof(SendBuffer));
+        Hdr->commandCode = SwapBytes32(TPM_CC_GetRandom);
+        WriteUnaligned16((UINT16 *)(SendBuffer + sizeof(TPM2_COMMAND_HEADER)),
+                         SwapBytes16(want));
+
+        UINT32 RecvSize = sizeof(RecvBuffer);
+        EFI_STATUS Status = Tpm2SubmitCommand(sizeof(SendBuffer), SendBuffer,
+                                              &RecvSize, RecvBuffer);
+        if (EFI_ERROR(Status)) {
+            explicit_bzero(RecvBuffer, sizeof(RecvBuffer));
+            return Status;
+        }
+        if (RecvSize < sizeof(TPM2_RESPONSE_HEADER) + sizeof(UINT16)) {
+            explicit_bzero(RecvBuffer, sizeof(RecvBuffer));
+            return EFI_DEVICE_ERROR;
+        }
+        TPM_RC rc = SwapBytes32(((TPM2_RESPONSE_HEADER *)RecvBuffer)->responseCode);
+        if (rc != TPM_RC_SUCCESS) {
+            explicit_bzero(RecvBuffer, sizeof(RecvBuffer));
+            return EFI_DEVICE_ERROR;
+        }
+        UINT16 sz = SwapBytes16(ReadUnaligned16((UINT16 *)(RecvBuffer + sizeof(TPM2_RESPONSE_HEADER))));
+        if (sz == 0 || sz > 64 ||
+            sizeof(TPM2_RESPONSE_HEADER) + sizeof(UINT16) + sz > RecvSize) {
+            explicit_bzero(RecvBuffer, sizeof(RecvBuffer));
+            return EFI_DEVICE_ERROR;
+        }
+        if (sz > BytesRequested - got) {
+            sz = BytesRequested - got;
+        }
+        memcpy(Buffer + got, RecvBuffer + sizeof(TPM2_RESPONSE_HEADER) + sizeof(UINT16), sz);
+        got += sz;
+    }
+
+    explicit_bzero(RecvBuffer, sizeof(RecvBuffer));
+    return (got == BytesRequested) ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+
+static int read_be16(const UINT8 **p, const UINT8 *end, UINT16 *out) {
+    if (*p + 2 > end) {
+        return 0;
+    }
+    *out = SwapBytes16(ReadUnaligned16((const UINT16 *)(*p)));
+    *p += 2;
+    return 1;
+}
+
+static int skip_scheme_or_kdf(const UINT8 **p, const UINT8 *end, int is_ecc_scheme) {
+    UINT16 alg;
+    if (!read_be16(p, end, &alg)) {
+        return 0;
+    }
+    if (alg == TPM_ALG_NULL) {
+        return 1;
+    }
+    /* All non-NULL ECC/KDF schemes carry a 2-byte hashAlg. */
+    if (*p + 2 > end) {
+        return 0;
+    }
+    *p += 2;
+    /* TPM_ALG_ECDAA (0x001A) carries an additional 2-byte count. */
+    if (is_ecc_scheme && alg == 0x001A) {
+        if (*p + 2 > end) {
+            return 0;
+        }
+        *p += 2;
+    }
+    return 1;
+}
+
+EFI_STATUS Tpm2ReadPublicEccP256(TPM_HANDLE ObjectHandle,
+    UINT8 PubX[32], UINT8 PubY[32], int *IsEccP256) {
+
+    UINT8 SendBuffer[sizeof(TPM2_COMMAND_HEADER) + sizeof(UINT32)];
+    UINT8 RecvBuffer[1024];
+    UINT32 RecvBufferSize = sizeof(RecvBuffer);
+    TPM2_COMMAND_HEADER *Hdr = (TPM2_COMMAND_HEADER *)SendBuffer;
+    EFI_STATUS Status;
+
+    if (IsEccP256 == NULL || PubX == NULL || PubY == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+    *IsEccP256 = 0;
+
+    Hdr->tag = SwapBytes16(TPM_ST_NO_SESSIONS);
+    Hdr->paramSize = SwapBytes32(sizeof(SendBuffer));
+    Hdr->commandCode = SwapBytes32(TPM_CC_ReadPublic);
+    WriteUnaligned32((UINT32 *)(SendBuffer + sizeof(TPM2_COMMAND_HEADER)),
+                     SwapBytes32(ObjectHandle));
+
+    Status = Tpm2SubmitCommand(sizeof(SendBuffer), SendBuffer,
+                               &RecvBufferSize, RecvBuffer);
+    if (EFI_ERROR(Status)) {
+        return Status;
+    }
+    if (RecvBufferSize < sizeof(TPM2_RESPONSE_HEADER) + 2) {
+        return EFI_DEVICE_ERROR;
+    }
+    TPM_RC rc = SwapBytes32(((TPM2_RESPONSE_HEADER *)RecvBuffer)->responseCode);
+    if (rc != TPM_RC_SUCCESS) {
+        printf("Tpm2ReadPublic - responseCode - %x\n", rc);
+        return EFI_DEVICE_ERROR;
+    }
+
+    const UINT8 *p = RecvBuffer + sizeof(TPM2_RESPONSE_HEADER);
+    const UINT8 *respEnd = RecvBuffer + RecvBufferSize;
+    UINT16 outPublicSize;
+    if (!read_be16(&p, respEnd, &outPublicSize) ||
+        outPublicSize > (UINTN)(respEnd - p)) {
+        return EFI_DEVICE_ERROR;
+    }
+    const UINT8 *pubEnd = p + outPublicSize;
+
+    UINT16 type, nameAlg, authPolicySize, symAlg, curveId, xSize, ySize;
+    if (!read_be16(&p, pubEnd, &type) ||
+        !read_be16(&p, pubEnd, &nameAlg)) {
+        return EFI_DEVICE_ERROR;
+    }
+    if (p + 4 > pubEnd) { /* objectAttributes */
+        return EFI_DEVICE_ERROR;
+    }
+    p += 4;
+    if (!read_be16(&p, pubEnd, &authPolicySize) ||
+        authPolicySize > (UINTN)(pubEnd - p)) {
+        return EFI_DEVICE_ERROR;
+    }
+    p += authPolicySize;
+
+    if (type != TPM_ALG_ECC) {
+        *IsEccP256 = 0;
+        return EFI_SUCCESS;
+    }
+
+    /* TPMS_ECC_PARMS: symmetric, scheme, curveID, kdf */
+    if (!read_be16(&p, pubEnd, &symAlg)) {
+        return EFI_DEVICE_ERROR;
+    }
+    if (symAlg != TPM_ALG_NULL) {
+        /* AES/SM4/CAMELLIA/SYMCIPHER/XOR all carry two 16-bit fields. */
+        if (p + 4 > pubEnd) {
+            return EFI_DEVICE_ERROR;
+        }
+        p += 4;
+    }
+    if (!skip_scheme_or_kdf(&p, pubEnd, 1)) {
+        return EFI_DEVICE_ERROR;
+    }
+    if (!read_be16(&p, pubEnd, &curveId)) {
+        return EFI_DEVICE_ERROR;
+    }
+    if (!skip_scheme_or_kdf(&p, pubEnd, 0)) {
+        return EFI_DEVICE_ERROR;
+    }
+
+    if (curveId != TPM_ECC_NIST_P256) {
+        *IsEccP256 = 0;
+        return EFI_SUCCESS;
+    }
+
+    /* unique.ecc: TPMS_ECC_POINT (x, y) */
+    if (!read_be16(&p, pubEnd, &xSize) || xSize != 32 || p + 32 > pubEnd) {
+        return EFI_DEVICE_ERROR;
+    }
+    memcpy(PubX, p, 32);
+    p += 32;
+
+    if (!read_be16(&p, pubEnd, &ySize) || ySize != 32 || p + 32 > pubEnd) {
+        explicit_bzero(PubX, 32);
+        return EFI_DEVICE_ERROR;
+    }
+    memcpy(PubY, p, 32);
+
+    *IsEccP256 = 1;
+    return EFI_SUCCESS;
 }
 
 
@@ -693,6 +1061,10 @@ EFI_STATUS Tpm2Load(TPMI_DH_OBJECT ParentHandle, TPMS_AUTH_COMMAND *AuthSession,
     *ObjectHandle = SwapBytes32(RecvBuffer.ObjectHandle);
 
     Name->size = SwapBytes16(RecvBuffer.Name.size);
+    if (Name->size > sizeof(Name->name)) {
+        printf("Tpm2Load - Name->size error %x\n", Name->size);
+        return EFI_DEVICE_ERROR;
+    }
     memcpy(&Name->name[0], &RecvBuffer.Name.name[0], Name->size);
 
     return EFI_SUCCESS;
