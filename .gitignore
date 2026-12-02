@@ -1,0 +1,26 @@
+# Build artifacts
+*.o
+*.ko
+*.efi
+*.sym
+*.signed
+*.debug
+*.full
+# Lab VM state (never commit disks, keys, or TPM state)
+.qemu/
+*.qcow2
+*.fd
+*.iso
+*.permall
+# Secrets — never commit private keys or passphrases
+*.key
+*.pem
+sb-keys/
+sbkeys/
+artifacts-sbe/
+# Python
+__pycache__/
+*.pyc
+# Editor / OS
+*~
+.DS_Store

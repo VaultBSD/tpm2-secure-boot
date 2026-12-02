@@ -1,0 +1,135 @@
+# Configure TPM2 disk unlock
+
+This wraps a GELI key with a TPM2 storage key so the disk unlocks automatically
+on a trusted boot. Two cases: a **new** GELI volume, and an **already-encrypted**
+disk (where you keep your passphrase as recovery).
+
+Prerequisites: the patched kernel + loader are installed and booting
+(`INSTALL.md`), `/dev/tpm0` exists, and `tpm2-tools` + `python3` are installed
+(`pkg install tpm2-tools python3`).
+
+> **How it works:** `setup_gkut2.py` generates a random GELI key, wraps it with a
+> TPM2 key whose release is gated by a PCR policy (`sha256:0,2,4,7,8` by default),
+> writes the wrapped blobs to the ESP (`/boot/efi/EFI/freebsd/gkut2/`), and sets
+> that key on the GELI provider. At boot the loader asks the TPM to release the
+> key (only if the measured boot state matches) and unlocks GELI with it.
+
+## Case A — new GELI volume (e.g. a spare disk / test volume)
+
+```sh
+# 1. Create a GELI volume on the spare provider (example: ada1).
+openssl rand -hex 16 > /tmp/gsp                 # temporary passphrase
+sudo geli label -l 256 -i 1000 -J /tmp/gsp /dev/ada1
+sudo geli attach -j /tmp/gsp /dev/ada1          # ada1.eli ACTIVE
+
+# 2. Provision: wrap a fresh key with TPM2, replace key slot 0.
+sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada1
+#    → "Success!"  (7 blobs on the ESP + /.gkut2_rootfs_marker)
+
+# 3. Reboot and verify.
+sudo reboot
+```
+
+After reboot:
+
+```sh
+dmesg | grep GKUT2
+# want: "GKUT2 rootfs marker found and matching - we are done."
+```
+
+> A *non-root* data volume may not auto-attach at boot (kernel keybuf intake is
+> module-load-order dependent). The marker chain passing proves the key was
+> released; attach manually to use the volume. For automatic **boot-time**
+> unlock, encrypt the **root** (Case C).
+
+## Case B — already-encrypted disk (keep your passphrase!)
+
+If the disk is already GELI-encrypted with a passphrase, **do not overwrite key
+slot 0** — that would destroy your passphrase recovery. Instead add the TPM2 key
+as **slot 1** with `--keyno 1`:
+
+```sh
+# 1. Attach the existing encrypted provider with your passphrase.
+sudo geli attach /dev/ada0p3                    # prompts for your passphrase
+#    (or: sudo geli attach -j /path/to/passfile /dev/ada0p3)
+
+# 2. Provision into key slot 1, leaving slot 0 (your passphrase) intact.
+sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1
+#    → "Success!"
+
+# 3. Reboot and verify (dmesg | grep GKUT2 → "... we are done.").
+```
+
+Now the disk unlocks two ways:
+- **TPM2** (slot 1) automatically on a trusted boot, and
+- **your passphrase** (slot 0) manually, as recovery.
+
+Verify recovery still works:
+
+```sh
+sudo geli detach ada0p3
+sudo geli attach -n 0 /dev/ada0p3               # slot 0 = your passphrase
+```
+
+> `setup_gkut2.py` runs `tpm2_clear`, which wipes the TPM. If the TPM already
+> holds keys you care about, back them up first. The GELI passphrase is untouched
+> by `tpm2_clear` — it lives in the GELI metadata, not the TPM.
+
+## Case C — encrypted root (automatic boot-time unlock)
+
+For the root filesystem to unlock itself at boot, install FreeBSD with GELI
+encryption (bsdinstall "Encrypt", or `INSTALLER-INTEGRATION.md`), install the
+patched kernel + loader, then provision the root provider:
+
+```sh
+# Root is already attached at boot (you typed the passphrase once). Find it:
+geli list                                       # e.g. Geom name: ada0p3.eli
+sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1
+sudo reboot
+```
+
+The loader releases the TPM2 key and unlocks the root GELI provider before the
+kernel mounts it — no passphrase prompt on a trusted boot. Keep the passphrase
+(slot 0) for recovery.
+
+## Verify the TPM releases the key (independent check)
+
+```sh
+sudo tpm2_flushcontext -t -l                    # clear any leaked test sessions
+cd /boot/efi/EFI/freebsd/gkut2
+sudo tpm2_load -C 0x81000000 -u sym.pub -r sym.priv -c /tmp/sym.ctx
+sudo tpm2_createpolicy --policy-pcr -l sha256:0,2,4,7,8 -L /tmp/pol.digest
+sudo tpm2_startauthsession --policy-session -S /tmp/sess.ctx
+sudo tpm2_policypcr -S /tmp/sess.ctx -l sha256:0,2,4,7,8 -L /tmp/pol.digest
+sudo tpm2_encryptdecrypt -c /tmp/sym.ctx -d -t iv -o /tmp/gk.plain \
+     -p session:/tmp/sess.ctx geli_key.enc
+python3 -c "import hashlib;s=open('salt','rb').read();k=open('/tmp/gk.plain','rb').read();print('MATCH' if hashlib.sha256(s+k).digest()==open('/.gkut2_rootfs_marker','rb').read() else 'MISMATCH')"
+sudo tpm2_flushcontext -t -l; sudo rm -f /tmp/gk.plain
+```
+
+`MATCH` confirms the TPM releases the correct key under the current boot state.
+
+## Re-provisioning (after firmware / loader / Secure Boot changes)
+
+The PCR policy is baked from the **current** boot measurements. If you change the
+loader, firmware, boot order, or Secure Boot state, the policy no longer matches
+and the disk falls back to the passphrase. To re-bind:
+
+```sh
+# setup_gkut2.py is ONE-SHOT per TPM (it runs tpm2_clear with no auth, which
+# fails once the TPM has auths set). Clear the TPM first, then re-provision:
+sudo tpm2_clear                               # needs lockout auth, or clear via firmware
+sudo geli attach /dev/ada0p3                  # with your recovery passphrase
+sudo python3 /path/to/patch/script/setup_gkut2.py --geom=ada0p3 --keyno 1
+sudo reboot
+```
+
+In the QEMU lab, `lab/factory-reset.sh` wipes the virtual TPM for you.
+
+## Recovery / safety
+
+- **Always keep a passphrase key slot** (Case B/C use `--keyno 1`). A cleared
+  TPM, changed firmware, or broken PCR policy otherwise locks you out.
+- The loader falls back gracefully: if the TPM key cannot be released, it prints
+  `GKUT2 - GELI Key from TPM2 was not used - OK.` and you can type the passphrase.
+- Test on a spare disk or VM before touching a production root.
