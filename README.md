@@ -27,7 +27,6 @@ UEFI firmware (measures boot into TPM PCRs)
 | Capability | State |
 |---|---|
 | Patch applies to stable/15, releng/15.1, releng/15.2, main (current/16) | ✅ verified (`lab/check_branches.py`) |
-| Port QA (`portlint -AC`, `stage-qa`, `check-plist`, `package`, `pkg add`) | ✅ verified on 15.1, 15.2, stable/15, current/16 (EDK2 + `-Wall`) |
 | Kernel + all 4 EFI loader flavors build + runtime composite unlock | ✅ verified in QEMU on 15.1, 15.2-RC1, 15.2-STABLE, 16.0-CURRENT |
 | TPM2 releases GELI key (`sha256:0,2,4,7,8`, ECC P-256 primary, salted response encryption) | ✅ verified |
 | Loader → kernel marker/nonce chain & `kenv` sanitization | ✅ verified (`timingsafe_bcmp`) |
@@ -86,3 +85,7 @@ lab scripts © 2026 VaultBSD contributors. See [LICENSE](LICENSE).
   firmware, cleared TPM, or broken PCR policy otherwise locks you out.
 - Test on a spare disk / VM before touching a production root filesystem.
 - Provisioning clears the TPM by default; pass `--save-tpm-auth <path>` and reuse `--no-clear --owner-auth-file <path>` when re-baking PCRs without clearing other TPM objects.
+
+## FreeBSD package
+
+The FreeBSD port (`security/tpm2-secure-boot`) now lives in the VaultBSD/ports tree, is built with poudriere and published to the VaultBSD pkg repository (https://ports.vaultbsd.org/README.md). This repository contains only the source/patch tooling.

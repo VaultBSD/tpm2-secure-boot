@@ -89,7 +89,7 @@ You can combine FIDO2 with TPM2 in two modes:
 - **Mandatory composite (`AND`, `--require-both`):** the 64-byte GELI key is XOR-split into a TPM2-sealed share and a FIDO2-wrapped share (`mode="and"` on the ESP). **Both** a matching TPM2 boot state **and** the FIDO2 token must release their shares; if either is missing or broken, the loader prints the composite recovery banner and falls straight through to the recovery passphrase slot.
 
 ```sh
-# Build the provisioning helper (or install the port with FIDO2 enabled):
+# Build the provisioning helper (or install the `security/tpm2-secure-boot` package from the VaultBSD pkg repository with FIDO2 enabled):
 cc -O2 -Wall -Wextra -Werror -o /usr/local/sbin/gkut2-fido2-provision \
     /path/to/patch/script/gkut2-fido2-provision.c \
     -I/usr/local/include -L/usr/local/lib -lfido2 -lcrypto
