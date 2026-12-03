@@ -2,7 +2,12 @@
 #define _GKUT2FS_H_
 
 #include <efi.h>
+#if __has_include(<efiprot.h>)
 #include <efiprot.h>
+#else
+#include <Protocol/SimpleFileSystem.h>
+#include <Guid/FileInfo.h>
+#endif
 
 EFI_STATUS gkut2_efi_open_volume();
 

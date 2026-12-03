@@ -10,7 +10,12 @@
 #include <efi.h>
 #include <efilib.h>
 #include <efichar.h>
+#if __has_include(<efiprot.h>)
 #include <efiprot.h>
+#else
+#include <Protocol/SimpleFileSystem.h>
+#include <Guid/FileInfo.h>
+#endif
 
 #define MAXPATHLEN 1024
 

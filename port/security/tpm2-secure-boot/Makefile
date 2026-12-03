@@ -4,7 +4,7 @@ DISTVERSION=	0.0.2
 CATEGORIES=	security
 
 MAINTAINER=	skynet.vasyl@gmail.com
-COMMENT=	TPM2/FIDO2 GELI unlock kernel/loader patchset and UEFI Secure Boot tooling
+COMMENT=	TPM2/FIDO2 GELI unlock patchset and UEFI Secure Boot tooling
 WWW=		https://github.com/VaultBSD/tpm2-secure-boot
 
 LICENSE=	BSD2CLAUSE BSD4CLAUSE
@@ -27,7 +27,7 @@ OPTIONS_DEFAULT=	FIDO2
 OPTIONS_SUB=		yes
 
 FIDO2_DESC=		Build FIDO2 provisioning helper (requires libfido2)
-FIDO2_USES=		localbase ssl
+FIDO2_USES=		localbase:ldflags ssl
 FIDO2_LIB_DEPENDS=	libfido2.so:security/libfido2
 FIDO2_PLIST_FILES=	sbin/gkut2-fido2-provision
 FIDO2_VARS_OFF=		NO_ARCH=yes

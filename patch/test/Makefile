@@ -6,7 +6,7 @@ CFLAGS+=-I../stand/efi/include -I../stand/efi/loader -I. -ggdb
 all: $(ALL)
 
 clean:
-	rm -v $(ALL)
+	rm -f $(ALL)
 
 test_encrypt_decrypt: test_encrypt_decrypt.c \
 	../stand/efi/loader/gkut2dec.c \
