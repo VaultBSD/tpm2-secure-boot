@@ -16,7 +16,9 @@ the documented commands. This is the evidence behind the README status table.
 
 | Step | Command(s) | Result |
 |---|---|---|
-| Patch applies | `apply_patch.py --target-dir=/usr/src` | marker file created; anchors hold on stable/15, releng/15.1, releng/15.2 (`lab/check_branches.py`) |
+| Patch applies | `apply_patch.py --target-dir=/usr/src` | marker file created; anchors hold on `stable/15`, `releng/15.1`, `releng/15.2`, `main` (`lab/check_branches.py`) |
+| 4-target VM matrix (`releng/15.1`, `releng/15.2`, `stable/15`, `main`/`current-16`) | `portlint -AC` (`looks fine.`), `stage-qa`, `check-plist`, `package`, `pkg add`, clean `/usr/src` `buildkernel` + all 4 EFI loaders (`loader_lua`, `loader_4th`, `loader_simp`, `loader_ia32`), and unattended composite `TPM2 + FIDO2` boot (`UsedKey: 1`) | ✅ verified in QEMU across `15.1-RELEASE`, `15.2-RC1`, `15.2-STABLE`, and `16.0-CURRENT` |
+| Ports publisher onboarding | `VaultBSD/ports-publisher` (`repos.json`) | `VaultBSD/tpm2-secure-boot` enabled across `releng-15.1`, `releng-15.2`, `stable-15`, `current-16` |
 | Build world | `bmake buildworld -j4` | OK (~48 min on 4 vCPU) |
 | Build kernel | `bmake buildkernel KERNCONF=GENERIC` | OK, 0 errors (`device tpm` + `options GKUT2`, hardened `gkut2cpm.c`) |
 | Build loader | `cd stand/efi && bmake -j4` | All 4 EFI loaders (`loader_lua`, `loader_4th`, `loader_simp`, `loader_ia32`) build with 0 errors |

@@ -1,6 +1,10 @@
 #include <efi.h>
 #include <efilib.h>
+#if __has_include(<efirng.h>)
 #include <efirng.h>
+#else
+#include <Protocol/Rng.h>
+#endif
 
 #include <stdio.h>
 

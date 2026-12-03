@@ -1,3 +1,7 @@
+#ifdef _STANDALONE
+#include <sys/param.h>
+#endif
+
 #include <efi.h>
 #include <efilib.h>
 #include <efichar.h>

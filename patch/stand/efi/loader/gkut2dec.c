@@ -582,7 +582,6 @@ EFI_STATUS Tpm2ContextSave(TPMI_DH_CONTEXT SaveHandle, TPMS_CONTEXT *Context) {
     EFI_STATUS Status;
     TPM2_CONTEXT_SAVE_COMMAND SendBuffer;
     TPM2_CONTEXT_SAVE_RESPONSE RecvBuffer;
-    UINT8 *Buffer;
     UINT32 SendBufferSize;
     UINT32 RecvBufferSize;
     TPM_RC ResponseCode;
@@ -718,13 +717,8 @@ EFI_STATUS Tpm2CreatePrimary(TPMI_RH_HIERARCHY PrimaryHandle, TPMS_AUTH_COMMAND 
     TPM_HANDLE *ObjectHandle, TPM2B_PUBLIC *OutPublic, TPM2B_CREATION_DATA *CreationData, // out
     TPM2B_DIGEST *CreationHash, TPMT_TK_CREATION *CreationTicket, TPM2B_NAME *Name) { // out
 
-    EFI_STATUS Status;
     TPM2_CREATE_PRIMARY_COMMAND SendBuffer;
-    TPM2_CREATE_PRIMARY_RESPONSE RecvBuffer;
     UINT8 *Buffer;
-    UINT32 SendBufferSize;
-    UINT32 RecvBufferSize;
-    TPM_RC ResponseCode;
     UINT32 SessionInfoSize;
 
     SendBuffer.Header.tag = SwapBytes16(TPM_ST_SESSIONS);
@@ -751,7 +745,6 @@ EFI_STATUS Tpm2CreatePrimary(TPMI_RH_HIERARCHY PrimaryHandle, TPMS_AUTH_COMMAND 
     WriteUnaligned16(SensitiveSize, SwapBytes16( (UINT16)( Buffer - (UINT8*) SensitiveSize - 2  ) ) );
     
     // SendBuffer.InPublic.size == ??
-    UINT16 *PublicSize = (UINT16*) Buffer;
     Buffer += sizeof(UINT16);
     WriteUnaligned16((UINT16*) Buffer, SwapBytes16(InPublic->publicArea.type));
     Buffer += sizeof(UINT16);
@@ -929,7 +922,6 @@ EFI_STATUS Tpm2CreatePrimaryAes(TPMI_RH_HIERARCHY PrimaryHandle, TPMS_AUTH_COMMA
     TPM2B_DIGEST *CreationHash, TPMT_TK_CREATION *CreationTicket, TPM2B_NAME *Name) { // out
 
     TPM2_CREATE_PRIMARY_COMMAND SendBuffer;
-    UINT32 SendBufferSize;
     EFI_STATUS Status;
     UINT8 *Buffer;
 
@@ -980,7 +972,6 @@ EFI_STATUS Tpm2CreatePrimary_PremarshalledPublic(TPMI_RH_HIERARCHY PrimaryHandle
     TPM2B_DIGEST *CreationHash, TPMT_TK_CREATION *CreationTicket, TPM2B_NAME *Name) { // out
 
     TPM2_CREATE_PRIMARY_COMMAND SendBuffer;
-    UINT32 SendBufferSize;
     EFI_STATUS Status;
     UINT8 *Buffer;
 

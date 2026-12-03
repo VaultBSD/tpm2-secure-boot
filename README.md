@@ -7,7 +7,8 @@ a TPM2 storage key that is only released when the firmware's measured boot state
 locked if the boot path is tampered with.
 
 Built on the **GKUT2** patch (*GELI Key Using TPM2*) by sadaszewski, ported to
-FreeBSD 15.x and verified end-to-end on FreeBSD 15.1.
+FreeBSD 15.x / 16-CURRENT and verified end-to-end across `releng/15.1`,
+`releng/15.2`, `stable/15`, and `main` (`current/16`).
 
 > **New to FreeBSD?** Start with the illustrated, step-by-step
 > [**Tutorial**](docs/TUTORIAL.md): install FreeBSD on an encrypted disk, then
@@ -21,12 +22,13 @@ UEFI firmware (measures boot into TPM PCRs)
             └─ kernel re-verifies a nonce/marker binding, then wipes the key
 ```
 
-## Status (verified on FreeBSD 15.1)
+## Status (verified across FreeBSD 15.1, 15.2, 15-STABLE, and 16-CURRENT)
 
 | Capability | State |
 |---|---|
-| Patch applies to stable/15, releng/15.1, releng/15.2 | ✅ verified (`lab/check_branches.py`) |
-| Kernel + all 4 EFI loader flavors build on 15.1 | ✅ verified (zero errors) |
+| Patch applies to stable/15, releng/15.1, releng/15.2, main (current/16) | ✅ verified (`lab/check_branches.py`) |
+| Port QA (`portlint -AC`, `stage-qa`, `check-plist`, `package`, `pkg add`) | ✅ verified on 15.1, 15.2, stable/15, current/16 (EDK2 + `-Wall`) |
+| Kernel + all 4 EFI loader flavors build + runtime composite unlock | ✅ verified in QEMU on 15.1, 15.2-RC1, 15.2-STABLE, 16.0-CURRENT |
 | TPM2 releases GELI key (`sha256:0,2,4,7,8`, ECC P-256 primary, salted response encryption) | ✅ verified |
 | Loader → kernel marker/nonce chain & `kenv` sanitization | ✅ verified (`timingsafe_bcmp`) |
 | UEFI Secure Boot: signed loader accepted, unsigned rejected | ✅ verified (OVMF) |

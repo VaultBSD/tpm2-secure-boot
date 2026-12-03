@@ -1,3 +1,7 @@
+#ifdef _STANDALONE
+#include <sys/param.h>
+#endif
+
 #include "gkut2fido2.h"
 #include "gkut2hid.h"
 #include "gkut2cbor.h"
