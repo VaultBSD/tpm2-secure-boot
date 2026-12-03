@@ -38,7 +38,7 @@ jobs:
       tag: ${{ steps.calc.outputs.tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -166,69 +166,221 @@ jobs:
 
       - name: Create and push semantic tag
         if: steps.calc.outputs.should_release == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.calc.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "${{ steps.calc.outputs.tag }}" -m "Release ${{ steps.calc.outputs.tag }}"
-          git push origin "${{ steps.calc.outputs.tag }}"
+          git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG"
+          git push origin "$RELEASE_TAG"
 
       - name: Upload release notes
         if: steps.calc.outputs.should_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-notes
           path: RELEASE_NOTES.md
           retention-days: 1
 
   build-release-pkg:
-    name: Build FreeBSD ${{ matrix.freebsd_release }} Package (${{ needs.semantic-version.outputs.tag }})
+    name: Build FreeBSD (${{ matrix.target }}) Package (${{ needs.semantic-version.outputs.tag }})
     needs: semantic-version
     if: needs.semantic-version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: true
       matrix:
-        freebsd_release: ["15.1"]
+        include:
+          - target: releng/15.1
+            slug: releng-15.1
+            abi_re: "FreeBSD:15:\\*"
+            base_repo: ""
+            base_fingerprints: ""
+            expect_version_re: "^15\\.1-"
+          - target: releng/15.2
+            slug: releng-15.2
+            abi_re: "FreeBSD:15:\\*"
+            base_repo: base_release_2
+            base_fingerprints: /usr/share/keys/pkgbase-15
+            expect_version_re: "^15\\.2-(BETA|RC|RELEASE)"
+          - target: stable/15
+            slug: stable-15
+            abi_re: "FreeBSD:15:\\*"
+            base_repo: base_latest
+            base_fingerprints: /usr/share/keys/pkg
+            expect_version_re: "^15\\.[0-9]+-STABLE"
+          - target: current/16
+            slug: current-16
+            abi_re: "FreeBSD:16:\\*"
+            base_repo: base_latest
+            base_fingerprints: /usr/share/keys/pkg
+            expect_version_re: "^16\\.[0-9]+-CURRENT"
     steps:
       - name: Checkout tag ${{ needs.semantic-version.outputs.tag }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.semantic-version.outputs.tag }}
           fetch-depth: 0
 
       - name: Prepare release distfile
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          TAG: ${{ needs.semantic-version.outputs.tag }}
+          VERSION: ${{ needs.semantic-version.outputs.version }}
         run: |
           mkdir -p .release-distfiles
-          TAG="${{ needs.semantic-version.outputs.tag }}"
-          VERSION="${{ needs.semantic-version.outputs.version }}"
           DISTFILE=".release-distfiles/VaultBSD-tpm2-secure-boot-${TAG}_GH0.tar.gz"
-          if ! curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/${TAG}" -o "${DISTFILE}"; then
+          if ! curl -fsSL "https://codeload.github.com/${REPO_SLUG}/tar.gz/${TAG}" -o "${DISTFILE}"; then
             git archive --format=tar.gz \
               --prefix="tpm2-secure-boot-${VERSION}/" \
               -o "${DISTFILE}" "${TAG}"
           fi
           ls -lh "${DISTFILE}"
 
-      - name: Build port package on FreeBSD ${{ matrix.freebsd_release }} VM
-        uses: vmactions/freebsd-vm@v1
+      - name: Build port package on FreeBSD (${{ matrix.target }}) VM
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1
         with:
-          release: "${{ matrix.freebsd_release }}"
-          usesh: true
+          release: "15.1"
           mem: 4096
           cpu: 4
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          cache-after-prepare-key-suffix: tpm2-${{ matrix.slug }}-v1
           prepare: |
-            pkg install -y git python3
-            if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
-              rm -rf /usr/ports
-              git clone --depth=1 --filter=blob:none --sparse \
-                https://git.FreeBSD.org/ports.git /usr/ports
-              git -C /usr/ports sparse-checkout set --no-cone \
-                /Mk /Templates /Keywords /GIDs /UIDs /lang/python*
+            set -eu
+            export ASSUME_ALWAYS_YES=yes
+            export IGNORE_OSVERSION=yes
+            MATRIX_TARGET="${{ matrix.target }}"
+            BASE_REPO="${{ matrix.base_repo }}"
+            BASE_FINGERPRINTS="${{ matrix.base_fingerprints }}"
+
+            if [ "$MATRIX_TARGET" = "current/16" ]; then
+              mkdir -p /usr/local/etc/pkg/repos
+              cat > /usr/local/etc/pkg/repos/FreeBSD-base.conf <<EOF
+            FreeBSD-base: {
+              url: "pkg+https://pkg.FreeBSD.org/FreeBSD:16:amd64/${BASE_REPO}",
+              mirror_type: "srv",
+              signature_type: "fingerprints",
+              fingerprints: "${BASE_FINGERPRINTS}",
+              enabled: yes
+            }
+            EOF
+              rm -rf /var/db/pkg/repos/FreeBSD-base* /var/db/pkg/repo-FreeBSD-base*
+              env ABI=FreeBSD:16:amd64 IGNORE_OSVERSION=yes pkg-static -o ABI=FreeBSD:16:amd64 update -f -r FreeBSD-base
+              if pkg-static info -e FreeBSD-runtime >/dev/null 2>&1; then
+                env ABI=FreeBSD:16:amd64 IGNORE_OSVERSION=yes pkg-static -o ABI=FreeBSD:16:amd64 upgrade -f -r FreeBSD-base -y
+              else
+                env ABI=FreeBSD:16:amd64 IGNORE_OSVERSION=yes pkg-static -o ABI=FreeBSD:16:amd64 install -r FreeBSD-base -y FreeBSD-kernel-generic FreeBSD-set-base FreeBSD-set-devel
+              fi
+              rm -f /usr/local/etc/pkg/repos/FreeBSD-base.conf
+              rm -rf /var/db/pkg/repos/FreeBSD-base* /var/db/pkg/repo-FreeBSD-base*
+
+              if [ -f /etc/pkg/FreeBSD.conf ] && grep -q '^FreeBSD:' /etc/pkg/FreeBSD.conf; then
+                PORTS_REPO=FreeBSD
+                cat > /usr/local/etc/pkg/repos/FreeBSD.conf <<'EOF'
+            FreeBSD: {
+              url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest",
+              mirror_type: "srv",
+              signature_type: "fingerprints",
+              fingerprints: "/usr/share/keys/pkg",
+              enabled: yes
+            }
+            FreeBSD-base: { enabled: no }
+            EOF
+              else
+                PORTS_REPO=FreeBSD-ports
+                cat > /usr/local/etc/pkg/repos/FreeBSD.conf <<'EOF'
+            FreeBSD-ports: {
+              url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest",
+              mirror_type: "srv",
+              signature_type: "fingerprints",
+              fingerprints: "/usr/share/keys/pkg",
+              enabled: yes
+            }
+            FreeBSD-ports-kmods: { enabled: no }
+            FreeBSD-base: { enabled: no }
+            EOF
+              fi
+              rm -rf /var/db/pkg/repos/FreeBSD* /var/db/pkg/repo-FreeBSD*
+              env ABI=FreeBSD:16:amd64 IGNORE_OSVERSION=yes pkg-static -o ABI=FreeBSD:16:amd64 update -f -r "$PORTS_REPO"
+              env ABI=FreeBSD:16:amd64 IGNORE_OSVERSION=yes pkg-static -o ABI=FreeBSD:16:amd64 upgrade -f -r "$PORTS_REPO" -y
+              pkg-static clean -a -y
+            else
+              pkg update -q
+              pkg install -y pkg git-lite python3 perl5 p5-libwww
+              if [ ! -f /usr/ports/Mk/bsd.port.mk ] || git -C /usr/ports sparse-checkout list >/dev/null 2>&1; then
+                rm -rf /usr/ports
+                git clone --depth=1 --filter=blob:none --sparse \
+                  https://git.FreeBSD.org/ports.git /usr/ports
+                git -C /usr/ports sparse-checkout set --no-cone \
+                  /Mk /Templates /Keywords /GIDs /UIDs /lang/python* /ports-mgmt/portlint
+              fi
+              sed '1s|^#!.*|#!/usr/local/bin/perl|' \
+                /usr/ports/ports-mgmt/portlint/src/portlint.pl > /usr/local/bin/portlint
+              chmod 0755 /usr/local/bin/portlint
+
+              if [ -n "$BASE_REPO" ]; then
+                mkdir -p /usr/local/etc/pkg/repos
+                cat > /usr/local/etc/pkg/repos/FreeBSD-base.conf <<EOF
+            FreeBSD-base: {
+              url: "pkg+https://pkg.FreeBSD.org/FreeBSD:15:amd64/${BASE_REPO}",
+              mirror_type: "srv",
+              signature_type: "fingerprints",
+              fingerprints: "${BASE_FINGERPRINTS}",
+              enabled: yes
+            }
+            EOF
+                rm -rf /var/db/pkg/repos/FreeBSD-base* /var/db/pkg/repo-FreeBSD-base*
+                pkg update -f -r FreeBSD-base
+                if pkg info -e FreeBSD-runtime >/dev/null 2>&1; then
+                  pkg upgrade -f -r FreeBSD-base -y
+                else
+                  pkg install -r FreeBSD-base -y FreeBSD-kernel-generic FreeBSD-set-base FreeBSD-set-devel
+                fi
+                rm -f /usr/local/etc/pkg/repos/FreeBSD-base.conf
+                rm -rf /var/db/pkg/repos/FreeBSD-base* /var/db/pkg/repo-FreeBSD-base*
+              fi
+              pkg clean -a -y
             fi
           run: |
             set -eu
+            export ASSUME_ALWAYS_YES=yes
+            export IGNORE_OSVERSION=yes
             REPO_DIR=$(pwd)
             VERSION="${{ needs.semantic-version.outputs.version }}"
+            MATRIX_TARGET="${{ matrix.target }}"
+            MATRIX_SLUG="${{ matrix.slug }}"
+            TARGET_ABI_RE="${{ matrix.abi_re }}"
+            EXPECT_VERSION_RE="${{ matrix.expect_version_re }}"
+
+            echo "=== Host kernel (${MATRIX_TARGET}) ==="
+            freebsd-version -kru
+            uname -a
+
+            HOST_VER=$(freebsd-version -u)
+            echo "$HOST_VER" | grep -Eq "$EXPECT_VERSION_RE" || {
+              echo "ERROR: expected '${EXPECT_VERSION_RE}', got '$HOST_VER'" >&2
+              exit 1
+            }
+
+            if [ "$MATRIX_TARGET" = "current/16" ]; then
+              pkg update -f
+              pkg install -y git-lite python3 perl5 p5-libwww
+              if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
+                rm -rf /usr/ports
+                git clone --depth=1 --filter=blob:none --sparse \
+                  https://git.FreeBSD.org/ports.git /usr/ports
+                git -C /usr/ports sparse-checkout set --no-cone \
+                  /Mk /Templates /Keywords /GIDs /UIDs /lang/python* /ports-mgmt/portlint
+              fi
+              sed '1s|^#!.*|#!/usr/local/bin/perl|' \
+                /usr/ports/ports-mgmt/portlint/src/portlint.pl > /usr/local/bin/portlint
+              chmod 0755 /usr/local/bin/portlint
+            fi
+
+            git config --global --add safe.directory "$REPO_DIR"
+            git config --global --add safe.directory /usr/ports
 
             rm -rf /usr/ports/security/tpm2-secure-boot
             mkdir -p /usr/ports/security/tpm2-secure-boot /usr/ports/distfiles /usr/ports/packages
@@ -236,23 +388,35 @@ jobs:
             cp .release-distfiles/*.tar.gz /usr/ports/distfiles/
 
             PY_VER=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-            grep -q "DEFAULT_VERSIONS.*python=" /etc/make.conf 2>/dev/null || echo "DEFAULT_VERSIONS+= python=${PY_VER} python3=${PY_VER}" >> /etc/make.conf
+            grep -q "DEFAULT_VERSIONS.*python=" /etc/make.conf 2>/dev/null || \
+              echo "DEFAULT_VERSIONS+= python=${PY_VER} python3=${PY_VER}" >> /etc/make.conf
             cd /usr/ports/security/tpm2-secure-boot
             sed -i "" "s/^DISTVERSION=.*/DISTVERSION=	${VERSION}/" Makefile
             make makesum
             make DEVELOPER=yes BATCH=yes clean stage check-plist stage-qa package
 
-            PKG_FILE=$(find /usr/ports/security/tpm2-secure-boot/work /usr/ports/packages -name "tpm2-secure-boot-*.pkg" 2>/dev/null | head -n 1)
+            PKG_FILE=$(make -V WRKDIR_PKGFILE)
             test -n "$PKG_FILE" && test -f "$PKG_FILE"
+            tar -xOf "$PKG_FILE" +COMPACT_MANIFEST | grep -Eq "\"abi\"[[:space:]]*:[[:space:]]*\"${TARGET_ABI_RE}\""
+            pkg add -f "$PKG_FILE"
+            pkg check -d tpm2-secure-boot
+            test -x /usr/local/bin/tpm2-make-secure-vars
+            /usr/local/bin/tpm2-make-secure-vars --help >/dev/null
+            test -f /usr/local/share/tpm2-secure-boot/patch/apply_patch.py
+            python3 /usr/local/share/tpm2-secure-boot/patch/apply_patch.py --help >/dev/null
+            pkg delete -y tpm2-secure-boot
+
+            rm -rf "$REPO_DIR/release-artifacts"
             mkdir -p "$REPO_DIR/release-artifacts"
-            cp "$PKG_FILE" "$REPO_DIR/release-artifacts/$(basename "$PKG_FILE")"
+            cp "$PKG_FILE" "$REPO_DIR/release-artifacts/tpm2-secure-boot-${VERSION}--${MATRIX_SLUG}.pkg"
             cp Makefile distinfo "$REPO_DIR/release-artifacts/"
+            make clean
             ls -la "$REPO_DIR/release-artifacts/"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-pkg-${{ matrix.freebsd_release }}
+          name: release-pkg-${{ matrix.slug }}
           path: release-artifacts/*
           retention-days: 7
 
@@ -263,26 +427,28 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: main
           fetch-depth: 0
 
       - name: Download release notes and artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dl
 
       - name: Update port Makefile and distinfo on main
+        env:
+          RELEASE_TAG: ${{ needs.semantic-version.outputs.tag }}
         run: |
-          PKG_DIR=$(ls -d dl/release-pkg-* | head -n 1)
-          cp "${PKG_DIR}/Makefile" port/security/tpm2-secure-boot/Makefile
-          cp "${PKG_DIR}/distinfo" port/security/tpm2-secure-boot/distinfo
+          set -euo pipefail
+          cp dl/release-pkg-releng-15.1/Makefile port/security/tpm2-secure-boot/Makefile
+          cp dl/release-pkg-releng-15.1/distinfo port/security/tpm2-secure-boot/distinfo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git diff --quiet -- port/security/tpm2-secure-boot; then
             git add port/security/tpm2-secure-boot/Makefile port/security/tpm2-secure-boot/distinfo
-            git commit -m "chore(release): update port to ${{ needs.semantic-version.outputs.tag }} [skip ci]"
+            git commit -m "chore(release): update port to ${RELEASE_TAG} [skip ci] [skip release]"
             git pull --rebase origin main
             git push origin main
           fi
@@ -301,6 +467,14 @@ jobs:
           mkdir -p release-upload
           cp dl/release-pkg-*/*.pkg release-upload/
 
+          shopt -s nullglob
+          pkgs=(release-upload/tpm2-secure-boot-*.pkg)
+          shopt -u nullglob
+          if [ "${#pkgs[@]}" -ne 4 ]; then
+            echo "::error::Expected 4 built packages (one per target), found ${#pkgs[@]}: ${pkgs[*]:-none}" >&2
+            exit 1
+          fi
+
           (
             cd release-upload
             LC_ALL=C sha256sum *.pkg > SHA256SUMS
@@ -318,6 +492,7 @@ jobs:
             release-upload/*.pkg \
             release-upload/SHA256SUMS \
             release-upload/SHA256SUMS.sig \
+            --latest \
             --title "${RELEASE_TAG}" \
             --notes-file dl/release-notes/RELEASE_NOTES.md
 
@@ -332,8 +507,15 @@ jobs:
             echo "::error::Missing PUBLISHER_DISPATCH_TOKEN secret" >&2
             exit 1
           fi
-          gh api repos/VaultBSD/ports-publisher/dispatches \
-            -f event_type=publish-package \
-            -f "client_payload[repo]=${REPO_SLUG}" \
-            -f "client_payload[tag]=${RELEASE_TAG}" \
-            -f 'client_payload[target]=releng-15.1'
+          if ! gh api repos/VaultBSD/ports-publisher/actions/workflows/publish.yml/dispatches \
+            -f ref=main \
+            -f inputs[target]=all \
+            -f "inputs[repo]=${REPO_SLUG}" \
+            -f "inputs[tag]=${RELEASE_TAG}"; then
+            echo "workflow_dispatch unavailable; falling back to repository_dispatch"
+            gh api repos/VaultBSD/ports-publisher/dispatches \
+              -f event_type=publish-package \
+              -f "client_payload[repo]=${REPO_SLUG}" \
+              -f "client_payload[tag]=${RELEASE_TAG}" \
+              -f 'client_payload[target]=all'
+          fi
