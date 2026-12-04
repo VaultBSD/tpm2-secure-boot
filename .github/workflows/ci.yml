@@ -19,8 +19,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install host test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libfido2-dev libssl-dev
+          missing=()
+          for pkg in libfido2-dev libssl-dev; do
+            if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+              missing+=("$pkg")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update --quiet
+            sudo apt-get install -y "${missing[@]}"
+          else
+            echo "Host test dependencies already installed: libfido2-dev libssl-dev"
+          fi
       - name: Validate Python scripts, C helpers, unit tests, and branch anchors
         run: |
           python3 -m py_compile \
